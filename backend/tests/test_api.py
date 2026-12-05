@@ -137,3 +137,14 @@ def test_login_rate_limit(client):
     reg(client)
     codes = [client.post("/v1/auth/login", json={"email": "a@b.com", "password": "x"}).status_code for _ in range(12)]
     assert 429 in codes
+
+
+def test_register_rate_limit_ignores_spoofed_forwarded_for(client):
+    # Cambiar la primera IP de X-Forwarded-For no debe dar intentos nuevos: cuenta la que añade el proxy.
+    codes = []
+    for i in range(12):
+        r = client.post("/v1/auth/register",
+                        json={"email": f"u{i}@b.com", "password": "supersecret1", "consent": True},
+                        headers={"X-Forwarded-For": f"10.0.0.{i}, 203.0.113.7"})
+        codes.append(r.status_code)
+    assert 429 in codes

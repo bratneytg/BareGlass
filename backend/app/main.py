@@ -93,7 +93,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     def ip(req: Request) -> str:
         fwd = req.headers.get("x-forwarded-for", "")
-        return fwd.split(",")[0].strip() if fwd else (req.client.host if req.client else "?")
+        # La última IP la añade el proxy (Caddy); las anteriores las podría inventar el cliente para saltarse el límite.
+        return fwd.split(",")[-1].strip() if fwd else (req.client.host if req.client else "?")
 
     @app.get("/healthz")
     def healthz():
