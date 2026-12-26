@@ -193,8 +193,8 @@ object Haptics {
                         if (old.durationMs <= 0) old.durationMs = log.durationMs
                         log = old
                     }
-                    rebuild(force = true)
-                    if (log.complete && log.coveredMs() > 0) { finished = true; changed() } else launch(startPoint())
+                    if (log.complete && log.coveredMs() > 0) rebuild(force = true) { finished = true }
+                    else { rebuild(force = true); launch(startPoint()) }
                 }
             }
         }
@@ -311,7 +311,7 @@ object Haptics {
                     if (stopped) return@post
                     val again = gap >= 0 && !follow && gap != lastGap
                     lastGap = gap
-                    if (again) launch(gap) else { finished = true; rebuild(true); changed() }
+                    if (again) launch(gap) else rebuild(force = true) { finished = true }
                 }
             }
         }
@@ -340,8 +340,8 @@ object Haptics {
             renderer?.hold = follow && (stalled || frontierMs > viewMs + LEAD_MS)
         }
 
-        /** Vuelve a generar el script con los ajustes actuales. */
-        internal fun rebuild(force: Boolean = false, live: Track? = null) {
+        /** Vuelve a generar el script con los ajustes actuales. [then] se ejecuta con el script ya cambiado. */
+        internal fun rebuild(force: Boolean = false, live: Track? = null, then: () -> Unit = {}) {
             if (imported) return
             if (!force && !building.compareAndSet(false, true)) return
             worker.execute {
@@ -349,7 +349,7 @@ object Haptics {
                 val s = try { Scripter.build(log.merged(live), options) } catch (e: Exception) { null }
                 buildCost = (System.nanoTime() - t0) / 1_000_000
                 building.set(false)
-                if (s != null) main.post { if (!stopped) { stroke = s.stroke; vibration = s.vibration; version++; changed() } }
+                main.post { if (!stopped) { if (s != null) { stroke = s.stroke; vibration = s.vibration; version++ }; then(); changed() } }
             }
         }
 
