@@ -27,15 +27,10 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 
 /** Visor: reproduce un archivo del móvil o un enlace de internet en VR (Cardboard), rojo/cian o 2D. */
 class PlayerActivity : Activity() {
@@ -43,6 +38,8 @@ class PlayerActivity : Activity() {
     private lateinit var glView: GLSurfaceView
     private lateinit var renderer: StereoRenderer
     private lateinit var player: ExoPlayer
+    private lateinit var source: VideoSource
+    private lateinit var haptics: PlayerHaptics
     private lateinit var overlay: FrameLayout
     private lateinit var settingsPanel: ScrollView
     private lateinit var tvTitle: TextView
@@ -132,16 +129,14 @@ class PlayerActivity : Activity() {
             if (intent.getBooleanExtra("vr", false)) renderer.viewMode = StereoRenderer.MODE_VR
         }
 
-        val http = DefaultHttpDataSource.Factory()
-            .setUserAgent("Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Mobile Safari/537.36")
-            .setAllowCrossProtocolRedirects(true)
-        intent.getStringExtra("referer")?.let { http.setDefaultRequestProperties(mapOf("Referer" to it)) }
+        source = VideoSource(uri, live && intent.getBooleanExtra("hls", false), intent.getStringExtra("referer"), name)
         player = ExoPlayer.Builder(this)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, http)))
+            .setMediaSourceFactory(source.factory(this))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
-        player.setWakeMode(C.WAKE_MODE_LOCAL)
+        player.setWakeMode(if (source.online) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
+        haptics = PlayerHaptics(this, player, { source }, { effectiveLayout() }) { state -> renderer.hapticState = state; glView.requestRender() }
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 renderer.playing = isPlaying
@@ -166,8 +161,8 @@ class PlayerActivity : Activity() {
                 if (container && !triedHls && uriString.startsWith("http")) {
                     // Algunos enlaces acaban en .mp4 pero en realidad son listas HLS: reintentamos como HLS.
                     triedHls = true
-                    val retry = MediaItem.Builder().setUri(uri).setMimeType(MimeTypes.APPLICATION_M3U8).build()
-                    player.setMediaItem(retry)
+                    source = VideoSource(uri, true, source.referer, name)
+                    player.setMediaItem(source.item())
                     player.prepare()
                     player.playWhenReady = true
                     return
@@ -181,9 +176,7 @@ class PlayerActivity : Activity() {
         applyMode()
 
         val saved = Library.find(this, uriString)?.positionMs ?: 0L
-        val item = MediaItem.Builder().setUri(uri)
-        if (live && intent.getBooleanExtra("hls", false)) item.setMimeType(MimeTypes.APPLICATION_M3U8)
-        player.setMediaItem(item.build())
+        player.setMediaItem(source.item())
         if (saved > 3000L) player.seekTo(saved)
         player.prepare()
         player.playWhenReady = true
@@ -263,6 +256,7 @@ class PlayerActivity : Activity() {
             GazePanel.PLAY -> togglePlay()
             GazePanel.CENTER -> renderer.recenterRequested = true
             GazePanel.EXIT -> finish()
+            GazePanel.HAPTIC -> haptics.toggle()
             GazePanel.SEEK -> {
                 val d = player.duration
                 if (d > 0) player.seekTo((d * frac).toLong())
@@ -472,6 +466,8 @@ class PlayerActivity : Activity() {
         })
         sp.addView(heightBar, Ui.lp(-1, -2, bottom = gap))
 
+        haptics.buildSettings(sp)
+
         val hint = Ui.text(
             this,
             "En modo VR baja la vista (mirando hacia abajo, hacia donde sea) y aparece el botón «Menú»; mantén la mirada fija para abrirlo. " +
@@ -515,6 +511,7 @@ class PlayerActivity : Activity() {
         renderer.videoWidth = vw
         renderer.videoHeight = vh
         renderer.layout = effectiveLayout()
+        haptics.layoutChanged()
         refreshTexts()
         glView.requestRender()
     }
@@ -575,6 +572,12 @@ class PlayerActivity : Activity() {
             or View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY)
     }
 
+    @Suppress("DEPRECATION")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode == RESULT_OK) data?.data?.let { haptics.onFile(requestCode, it) }
+    }
+
     // ------------------------------------------------------------------ ciclo de vida
 
     override fun onResume() {
@@ -587,6 +590,7 @@ class PlayerActivity : Activity() {
             tracker?.start()
         }
         handler.post(ticker)
+        haptics.onResume()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -600,7 +604,8 @@ class PlayerActivity : Activity() {
         tracker?.stop()
         if (::player.isInitialized) {
             Library.setPosition(this, uriString, player.currentPosition)
-            player.pause()
+            // Con la vibración en marcha el video puede seguir (solo sonido) con la pantalla apagada o en otra app.
+            if (haptics.keepsPlaying()) player.clearVideoSurface() else player.pause()
         }
         if (::glView.isInitialized) glView.onPause()
         super.onPause()
@@ -608,6 +613,7 @@ class PlayerActivity : Activity() {
 
     override fun onDestroy() {
         if (::player.isInitialized) {
+            haptics.release()
             Library.setPosition(this, uriString, player.currentPosition)
             player.release()
         }

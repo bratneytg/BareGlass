@@ -1,5 +1,7 @@
 package com.bareglass.app
 
+import com.bareglass.app.haptics.HapticService
+import com.bareglass.app.haptics.Haptics
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.ClipboardManager
@@ -31,6 +33,10 @@ class MainActivity : Activity() {
     private lateinit var recentBox: LinearLayout
     private lateinit var promo: LinearLayout
     private lateinit var chip: TextView
+    private lateinit var btnScript: android.widget.Button
+    private lateinit var hapticRow: LinearLayout
+    private lateinit var hapticText: TextView
+    private val onHaptics: () -> Unit = { refreshHaptics() }
     private lateinit var btnLayout: android.widget.Button
     private var working = false
 
@@ -82,11 +88,22 @@ class MainActivity : Activity() {
         row.addView(Ui.button(this, "Guardar", false) { saveCurrent() }, Ui.lp(0, -2, right = Ui.dp(this, 8)).also { it.weight = 1f })
         row.addView(Ui.button(this, "▶ Ver en VR", true) { playTyped() }, Ui.lp(0, -2).also { it.weight = 1.4f })
         hero.addView(row)
+        btnScript = Ui.button(this, "📳  Preparar la vibración sin verlo", false) {
+            typedUrl()?.let { u -> find(u) { prepareScript(it) } }
+        }
+        hero.addView(btnScript, Ui.lp(-1, -2, top = Ui.dp(this, 10)))
         status = Ui.text(this, "", 13f, Ui.GOLD)
         hero.addView(status, Ui.lp(-1, -2, top = Ui.dp(this, 8)))
         col.addView(hero, Ui.lp(-1, -2, bottom = Ui.dp(this, 12)))
 
         col.addView(Ui.button(this, "📂  Abrir un video de mi móvil", false) { openVideo() }, Ui.lp(-1, -2, bottom = Ui.dp(this, 12)))
+
+        hapticRow = Screens.card(this)
+        hapticText = Ui.text(this, "", 13f, Ui.MUT)
+        hapticRow.addView(Ui.text(this, "📳  Vibración sincronizada", 16f, Ui.GOLD, true))
+        hapticRow.addView(hapticText, Ui.lp(-1, -2, top = Ui.dp(this, 4)))
+        hapticRow.setOnClickListener { startActivity(Intent(this, HapticActivity::class.java)) }
+        col.addView(hapticRow, Ui.lp(-1, -2, bottom = Ui.dp(this, 12)))
 
         promo = Screens.card(this)
         col.addView(promo, Ui.lp(-1, -2, bottom = Ui.dp(this, 8)))
@@ -142,6 +159,9 @@ class MainActivity : Activity() {
             return
         }
         if (!::chip.isInitialized) return
+        Haptics.init(this)
+        Haptics.listen(onHaptics)
+        refreshHaptics()
         refreshChip()
         refreshPromo()
         refreshLinks()
@@ -150,6 +170,31 @@ class MainActivity : Activity() {
             val app = applicationContext
             Api.async({ Api.me(app) }) { refreshChip(); refreshPromo() }
         }
+    }
+
+    override fun onPause() {
+        Haptics.unlisten(onHaptics)
+        super.onPause()
+    }
+
+    private fun refreshHaptics() {
+        val on = Haptics.enabled
+        btnScript.visibility = if (on) android.view.View.VISIBLE else android.view.View.GONE
+        val j = Haptics.job
+        hapticText.text = when {
+            !on -> "Apagada. Actívala si tienes un aparato compatible."
+            j == null -> "Activada · " + Haptics.linkText
+            j.error != null -> j.source.name + ": " + j.error
+            j.running -> "Preparando «" + j.source.name + "»: " + HapticService.progress(j)
+            else -> "Script listo: «" + j.source.name + "»"
+        }
+    }
+
+    /** Analiza el video entero en segundo plano, para tenerlo listo antes de verlo. */
+    private fun prepareScript(p: Playable) {
+        val src = VideoSource(Uri.parse(p.url), p.hls, p.referer, p.label)
+        Haptics.open(src, layouts[layoutIdx].first, 0L, follow = false)
+        setStatus("Preparando la vibración. Puedes salir de la app.")
     }
 
     private fun updateLayoutBtn() {
@@ -236,7 +281,9 @@ class MainActivity : Activity() {
     }
 
     /** Analiza el enlace (directo o página) y abre el visor. */
-    private fun playLink(url: String) {
+    private fun playLink(url: String) = find(url) { launch(it) }
+
+    private fun find(url: String, use: (Playable) -> Unit) {
         if (working) return
         working = true
         setStatus("Buscando el video…")
@@ -245,11 +292,11 @@ class MainActivity : Activity() {
             r.onSuccess { list ->
                 setStatus("")
                 if (list.size == 1) {
-                    launch(list[0])
+                    use(list[0])
                 } else {
                     val names = list.mapIndexed { i, p -> "Video ${i + 1} · ${p.label}" }.toTypedArray()
                     AlertDialog.Builder(this).setTitle("Encontré ${list.size} videos")
-                        .setItems(names) { _, i -> launch(list[i]) }
+                        .setItems(names) { _, i -> use(list[i]) }
                         .setNegativeButton("Cancelar", null).show()
                 }
             }.onFailure {

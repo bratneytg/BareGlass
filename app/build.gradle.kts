@@ -11,8 +11,9 @@ android {
         applicationId = "com.bareglass.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "0.2.2-demo"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        versionCode = 2
+        versionName = "0.3.0-demo"
         // Dirección de la API: ./gradlew assembleDebug -PapiBase=https://api.tudominio.com
         val apiBase = (project.findProperty("apiBase") as String?) ?: ""
         buildConfigField("String", "API_BASE", "\"$apiBase\"")
@@ -47,4 +48,6 @@ dependencies {
     implementation("androidx.media3:media3-exoplayer-dash:1.4.1")
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
     testImplementation("junit:junit:4.13.2")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }

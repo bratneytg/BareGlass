@@ -187,6 +187,9 @@ void main() {
     @Volatile var onGaze: ((Int, Float) -> Unit)? = null
 
     private val panel = GazePanel()
+    /** Botón de vibración del menú VR: 0 = no se usa, 1 = apagada, 2 = encendida. */
+    @Volatile var hapticState: Int = 0
+    private var drawnHaptic = 0
     private var sceneProgram = 0
     private var sAPos = 0
     private var sTex = 0
@@ -535,12 +538,14 @@ void main() {
         // Volver a dibujar el menú solo cuando algo cambia (con un máximo de ~20 por segundo para el progreso)
         val posSec = posMs / 1000L
         val p = playing
-        var changed = hoverId != drawnHover || p != drawnPlaying || posSec != drawnPosSec || menuOpen != drawnOpen
+        var changed = hoverId != drawnHover || p != drawnPlaying || posSec != drawnPosSec || menuOpen != drawnOpen || hapticState != drawnHaptic
         if (!changed && now - lastDrawNs > 50_000_000L) {
             if (Math.abs(dwellFrac - drawnDwell) > 0.01f) changed = true
             if (hoverId == GazePanel.SEEK && Math.abs(hoverU - drawnU) > 6f) changed = true
         }
         if (changed) {
+            panel.haptic = hapticState
+            drawnHaptic = panel.haptic
             panel.draw(menuOpen, hoverId, hoverU, dwellFrac, p, posMs, durMs)
             GLES20.glActiveTexture(GLES20.GL_TEXTURE1)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, panelTex)

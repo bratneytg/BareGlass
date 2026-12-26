@@ -59,6 +59,8 @@ class StructureActivity : Activity() {
         }
         row("🟡", "Ajustes dentro del visor", "Mantén la mirada en el menú: separación, zoom, altura, curva") { sample() }
 
+        row("🟡", "Vibración sincronizada", "Falta probarla con aparatos reales") { startActivity(Intent(this, HapticActivity::class.java)) }
+
         section("Cuenta y Premium")
         row("✅", "Mi cuenta", "Plan, exportar datos, cerrar sesión, borrar") { startActivity(Intent(this, AccountActivity::class.java)) }
         row("🟡", "Planes Premium", "Pago simulado en la demo") { startActivity(Intent(this, PremiumActivity::class.java)) }

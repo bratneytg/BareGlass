@@ -25,10 +25,13 @@ class GazePanel {
         const val CLOSE = 6
         const val SEEK = 7
         const val MENU = 8
+        const val HAPTIC = 9
+
+        private val BASE = intArrayOf(BACK, PLAY, FWD, CENTER, EXIT, CLOSE)
+        private val WITH_HAPTIC = intArrayOf(BACK, PLAY, FWD, CENTER, HAPTIC, EXIT, CLOSE)
 
         private const val BTN_Y0 = 112f
         private const val BTN_Y1 = 236f
-        private const val BTN_W = 148f
         private const val BTN_GAP = 12f
         private const val BTN_X0 = 38f
         private const val BAR_X0 = 170f
@@ -48,7 +51,11 @@ class GazePanel {
     private val rect = RectF()
     private val path = Path()
 
-    private fun btnX(i: Int): Float = BTN_X0 + i * (BTN_W + BTN_GAP)
+    /** Vibración: 0 = sin usar (no hay botón), 1 = apagada, 2 = encendida. */
+    @Volatile var haptic = 0
+    private val buttons: IntArray get() = if (haptic == 0) BASE else WITH_HAPTIC
+    private fun btnW(n: Int): Float = (W - 2 * BTN_X0 - (n - 1) * BTN_GAP) / n
+    private fun btnX(i: Int, n: Int): Float = BTN_X0 + i * (btnW(n) + BTN_GAP)
 
     /** u, v en píxeles del bitmap. Devuelve el elemento bajo ese punto según el menú esté abierto o no. */
     fun hit(u: Float, v: Float, open: Boolean): Int {
@@ -58,9 +65,10 @@ class GazePanel {
             return NONE
         }
         if (v in BTN_Y0..BTN_Y1) {
-            for (i in 0 until 6) {
-                val x0 = btnX(i)
-                if (u >= x0 && u <= x0 + BTN_W) return i + 1
+            val b = buttons
+            for (i in b.indices) {
+                val x0 = btnX(i, b.size)
+                if (u >= x0 && u <= x0 + btnW(b.size)) return b[i]
             }
         }
         if (v in 10f..96f && u >= BAR_X0 - 20f && u <= BAR_X1 + 20f) return SEEK
@@ -148,17 +156,19 @@ class GazePanel {
         }
 
         // botones
-        for (i in 0 until 6) {
-            val id = i + 1
-            val x0 = btnX(i)
+        val list = buttons
+        val bw = btnW(list.size)
+        for (i in list.indices) {
+            val id = list[i]
+            val x0 = btnX(i, list.size)
             val hot = hover == id
             paint.style = Paint.Style.FILL
             paint.color = if (hot) (if (id == EXIT) Color.parseColor("#FFB4343C") else Color.parseColor("#FFE11D48"))
             else Color.parseColor("#FF3A1522")
-            rect.set(x0, BTN_Y0, x0 + BTN_W, BTN_Y1)
+            rect.set(x0, BTN_Y0, x0 + bw, BTN_Y1)
             canvas.drawRoundRect(rect, 26f, 26f, paint)
 
-            val cx = x0 + BTN_W / 2f
+            val cx = x0 + bw / 2f
             val cy = (BTN_Y0 + BTN_Y1) / 2f - 6f
             paint.color = Color.WHITE
             when (id) {
@@ -166,6 +176,11 @@ class GazePanel {
                 FWD -> label("+10 s", cx, cy, 40f)
                 CENTER -> label("Centrar", cx, cy, 33f)
                 EXIT -> label("Salir", cx, cy, 38f)
+                HAPTIC -> {
+                    label("Vibra", cx, cy - 16f, 32f)
+                    if (haptic == 2) paint.color = Color.parseColor("#FFF4B6C2")
+                    label(if (haptic == 2) "sí" else "no", cx, cy + 20f, 30f)
+                }
                 CLOSE -> label("✕", cx, cy, 52f)
                 PLAY -> {
                     if (playing) {
@@ -186,7 +201,7 @@ class GazePanel {
             if (hot && dwell > 0f) {
                 paint.style = Paint.Style.FILL
                 paint.color = Color.parseColor("#FFF4B6C2")
-                rect.set(x0 + 14f, BTN_Y1 - 20f, x0 + 14f + (BTN_W - 28f) * dwell, BTN_Y1 - 10f)
+                rect.set(x0 + 14f, BTN_Y1 - 20f, x0 + 14f + (bw - 28f) * dwell, BTN_Y1 - 10f)
                 canvas.drawRoundRect(rect, 5f, 5f, paint)
             }
         }

@@ -82,6 +82,7 @@ object Mockups {
             MockItem(MK.ROW, "Cómo instalar la app", "Descarga el APK desde la web, permite «instalar apps desconocidas» para tu navegador y ábrelo."),
             MockItem(MK.ROW, "Ajustar el visor a tus gafas", "En el visor, mantén pulsado para abrir ajustes: separación, zoom, altura y lente."),
             MockItem(MK.ROW, "Formatos 3D", "Lado a lado (SBS), arriba-abajo (TB) o 2D: elige el formato antes de pulsar «Ver en VR»."),
+            MockItem(MK.ROW, "Vibración sincronizada", "Actívala en Inicio → Vibración. Abre Intiface Central en este móvil, inícialo y pulsa Conectar. Al ver un video, la app prepara el script unos minutos por delante."),
             MockItem(MK.ROW, "Un enlace no funciona", "Prueba con el enlace directo del archivo (.mp4, .webm, .m3u8) o genera un informe de errores.")
         )),
         "about" to MockScreen("ℹ", "Acerca de BareGlass", "Tu cine en realidad virtual.", false, listOf(
