@@ -122,7 +122,7 @@ class HapticsDeviceTest {
         until("script terminado", 60) { j.finished && j.stroke.isNotEmpty() }
         // En los .ts el video empieza 2 imágenes después que el sonido; el visor lo muestra con ese mismo retraso.
         checkRhythm(j.stroke, 40, tolerance = 90)
-        assertTrue("usa la calidad baja: ${web.asked}", web.asked.none { it.contains("/hi") && it.endsWith(".ts") })
+        assertTrue("usa la calidad baja: ${web.asked}", web.asked.count { it.contains("/hi") && it.endsWith(".ts") } <= 1)   // ExoPlayer mira un trozo de la primera para saber los códecs
         android.util.Log.i("BGTEST", "HLS de 40 s analizado en ${System.currentTimeMillis() - t} ms")
         // La segunda vez sale de lo guardado, sin tocar la red.
         ui { Haptics.close() }; Thread.sleep(500); web.asked.clear()
