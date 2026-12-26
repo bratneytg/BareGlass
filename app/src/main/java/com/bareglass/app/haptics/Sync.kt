@@ -12,11 +12,11 @@ class Sync {
     class Command(val move: Move?, val level: Int?)
 
     private var next = -1L
-    private var level = -1
+    private var level = 0
     private var last = -1L
     var active = false; private set
 
-    fun reset() { next = -1L; level = -1; last = -1; active = false }
+    fun reset() { next = -1L; level = 0; last = -1; active = false }
 
     fun at(t: Long): Command? {
         // Un salto en el vídeo obliga a recolocarse despacio.
