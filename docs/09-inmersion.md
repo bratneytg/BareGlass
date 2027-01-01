@@ -1,6 +1,6 @@
 # Inmersión
 
-Opciones para ver sin quitarse las gafas ni tocar el móvil. **Todas vienen apagadas**: sin tocarlas, la app funciona exactamente igual que antes. Se activan en *⚙ del visor → ✨ Inmersión* o en *Vibración → ✨ Inmersión*.
+Opciones para ver sin quitarse las gafas ni tocar el móvil. **Todas vienen apagadas**: sin tocarlas, la app funciona exactamente igual que antes. Se activan en *Inicio → ⚙ → Ajustes generales* (ya no están dentro del vídeo).
 
 ## Control sin tocar el móvil
 | Opción | Cómo se usa |
@@ -24,7 +24,7 @@ Cada orden muestra un aviso grande en el centro (uno por ojo en VR) y queda en e
 *Vibración → Zona a seguir: automática*. En cada tramo de 6 s mide cuánto se repite el movimiento de cada bloque de la imagen (parecido consigo mismo desplazado 0,3–2 s) y elige la zona (½ del ancho × 60 % del alto) más rítmica. El resto de la imagen cuenta muy poco. Solo cambia de zona si otra es claramente mejor (25 %), y el registro dice qué parte sigue («abajo, en el centro»…). Los análisis con zona automática se guardan aparte de los de otras zonas.
 
 ## Preparar al guardar un enlace
-*Vibración → ✨ Inmersión → 📥 Preparar la vibración al guardar un enlace*. Al pulsar «Guardar» en Inicio, el enlace entra en una cola que prepara la vibración en segundo plano, de uno en uno. «Preparar ya todos mis enlaces guardados» mete en la cola todos los que tengas.
+*Ajustes generales → 📥 Preparar la vibración al guardar un enlace*. Al pulsar «Guardar» en Inicio, el enlace entra en una cola que prepara la vibración en segundo plano, de uno en uno. «Preparar ya todos mis enlaces guardados» mete en la cola todos los que tengas.
 - La cola se para mientras el visor está abierto (la red es para ver) y sigue al cerrarlo.
 - Si otro vídeo pasa delante, lo que se estaba preparando se retoma después sin perder lo analizado.
 - Sobrevive a cerrar la app. «Cancelar la preparación» la vacía.
@@ -39,7 +39,7 @@ Cada orden muestra un aviso grande en el centro (uno por ojo en VR) y queda en e
 | Archivo | Qué hace |
 |---|---|
 | `Immersion.kt` | Ajustes (todo apagado por defecto) |
-| `ImmersionUi.kt` | El bloque de ajustes, igual en el visor y en Vibración; permiso del micrófono |
+| `ImmersionUi.kt`, `SettingsActivity.kt` | Ajustes generales; permiso del micrófono |
 | `HeadGestures.kt` | Reconoce asentimientos y ladeos a partir del giroscopio |
 | `VoiceCommands.kt`, `VoiceControl.kt` | Órdenes de voz y escucha continua |
 | `SpatialAudio.kt` | Reparto del sonido entre oídos según el giro de cabeza |

@@ -27,6 +27,9 @@ class StereoRenderer(
         const val MODE_VR = 0
         const val MODE_ANAGLYPH = 1
         const val MODE_2D = 2
+        /** Como VR, pero el fondo es la cámara trasera: la pantalla flota en tu habitación. */
+        const val MODE_AR = 3
+        fun stereo(mode: Int) = mode == MODE_VR || mode == MODE_AR
 
         private const val VS = """
 attribute vec2 aPos;
@@ -102,6 +105,12 @@ uniform float uPointer;
 uniform float uShift;
 uniform float uRoom;
 uniform vec2 uHalfH;
+uniform float uPass;
+uniform samplerExternalOES uCam;
+uniform mat4 uCamMat;
+uniform vec2 uCamTan;
+uniform float uOpacity;
+uniform float uCamGain;
 
 vec3 video(vec2 p) {
   vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
@@ -117,6 +126,16 @@ void main() {
   vec2 d = q * (1.0 + uK.x * r2 + uK.y * r2 * r2);
   vec3 ray = uRot * vec3(d * uTan, -1.0);
   vec3 col = vec3(0.015, 0.015, 0.03);
+  if (uPass > 0.5) {
+    // Passthrough: la cámara va pegada a la cabeza, así que se proyecta con la dirección de la vista (sin girar).
+    vec2 c = (d * uTan) / uCamTan;
+    if (abs(c.x) <= 1.0 && abs(c.y) <= 1.0) {
+      vec2 cuv = c * 0.5 + 0.5;
+      col = texture2D(uCam, (uCamMat * vec4(cuv, 0.0, 1.0)).xy).rgb * uCamGain;
+    } else {
+      col = vec3(0.0);
+    }
+  }
   {
     vec2 p = vec2(2.0);
     float yy = 0.0;
@@ -134,8 +153,8 @@ void main() {
       front = true;
     }
     if (abs(p.x) <= 1.0 && abs(p.y) <= 1.0) {
-      col = video(vec2(p.x + uShift, p.y));
-    } else if (uRoom > 0.5) {
+      col = mix(col, video(vec2(p.x + uShift, p.y)), uOpacity);
+    } else if (uRoom > 0.5 && uPass < 0.5) {
       // Sala de cine a oscuras: la pantalla ilumina lo que la rodea, el suelo y se refleja en él.
       vec3 room = vec3(0.006, 0.005, 0.008);
       vec3 light = (video(vec2(-0.6, -0.3)) + video(vec2(0.0, 0.1)) + video(vec2(0.6, -0.3))) / 3.0;
@@ -219,6 +238,30 @@ void main() {
     @Volatile var room: Boolean = false
     /** Cuánto has girado la cabeza desde el centro (radianes, positivo = derecha). Lo usa el sonido que gira. */
     @Volatile var headYaw: Float = 0f
+    // --- Passthrough AR
+    /** Se llama (hilo de dibujo) cuando está lista la textura a la que debe mandar la cámara. */
+    @Volatile var onCameraTexture: ((SurfaceTexture) -> Unit)? = null
+    /** Campo de visión de la cámara (tangentes del medio ángulo) y si va girada 180°. */
+    @Volatile var camTanX = 0.7f
+    @Volatile var camTanY = 0.52f
+    @Volatile var camFlip = false
+    /** Tamaño del mundo real (1 = escala real), opacidad de la pantalla y brillo de la cámara. */
+    @Volatile var worldScale = 1f
+    @Volatile var screenOpacity = 1f
+    @Volatile var camGain = 1f
+    /** Fotogramas de cámara recibidos (diagnóstico y pruebas). */
+    @Volatile var camFrames = 0L; private set
+    private var camTexId = 0
+    private var camTexture: SurfaceTexture? = null
+    private val camFrame = AtomicBoolean(false)
+    private val camMatrix = FloatArray(16)
+    private var sPass = 0
+    private var sCam = 0
+    private var sCamMat = 0
+    private var sCamTan = 0
+    private var sOpacity = 0
+    private var sCamGain = 0
+
     /** Botón de vibración del menú VR: 0 = no se usa, 1 = apagada, 2 = encendida. */
     @Volatile var hapticState: Int = 0
     private var drawnHaptic = 0
@@ -325,6 +368,12 @@ void main() {
         sShift = GLES20.glGetUniformLocation(sceneProgram, "uShift")
         sRoom = GLES20.glGetUniformLocation(sceneProgram, "uRoom")
         sHalfH = GLES20.glGetUniformLocation(sceneProgram, "uHalfH")
+        sPass = GLES20.glGetUniformLocation(sceneProgram, "uPass")
+        sCam = GLES20.glGetUniformLocation(sceneProgram, "uCam")
+        sCamMat = GLES20.glGetUniformLocation(sceneProgram, "uCamMat")
+        sCamTan = GLES20.glGetUniformLocation(sceneProgram, "uCamTan")
+        sOpacity = GLES20.glGetUniformLocation(sceneProgram, "uOpacity")
+        sCamGain = GLES20.glGetUniformLocation(sceneProgram, "uCamGain")
 
         val pt = IntArray(1)
         GLES20.glGenTextures(1, pt, 0)
@@ -354,6 +403,22 @@ void main() {
         surface = s
         frameAvailable.set(false)
         onSurfaceReady(s)
+
+        // Textura para la cámara (solo se usa en Passthrough AR).
+        val ct = IntArray(1)
+        GLES20.glGenTextures(1, ct, 0)
+        camTexId = ct[0]
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTexId)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MIN_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_MAG_FILTER, GLES20.GL_LINEAR)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_S, GLES20.GL_CLAMP_TO_EDGE)
+        GLES20.glTexParameteri(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, GLES20.GL_TEXTURE_WRAP_T, GLES20.GL_CLAMP_TO_EDGE)
+        camTexture?.release()
+        Matrix.setIdentityM(camMatrix, 0)
+        val cst = SurfaceTexture(camTexId)
+        cst.setOnFrameAvailableListener { camFrame.set(true); requestRender() }
+        camTexture = cst
+        onCameraTexture?.invoke(cst)
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
@@ -376,13 +441,17 @@ void main() {
                 // se ignora: se reintenta con el siguiente fotograma
             }
         }
+        val ct = camTexture
+        if (ct != null && camFrame.getAndSet(false)) {
+            try { ct.updateTexImage(); ct.getTransformMatrix(camMatrix); camFrames++ } catch (e: Exception) { }
+        }
         GLES20.glViewport(0, 0, viewW, viewH)
         GLES20.glClearColor(0f, 0f, 0f, 1f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
         if (program == 0 || videoWidth <= 0 || videoHeight <= 0) return
 
         val tracker = headTracker
-        if (viewMode == MODE_VR && tracker != null && tracker.ready && sceneProgram != 0) {
+        if (stereo(viewMode) && tracker != null && tracker.ready && sceneProgram != 0) {
             drawScene(tracker)
             return
         }
@@ -400,7 +469,7 @@ void main() {
         val lay = layout
 
         when (viewMode) {
-            MODE_VR -> {
+            MODE_VR, MODE_AR -> {
                 val half = viewW / 2
                 drawEye(0, 0, half, viewH, rect(lay, leftIdx), rect(lay, leftIdx), sep, sep, 0, lensK)
                 drawEye(half, 0, viewW - half, viewH, rect(lay, rightIdx), rect(lay, rightIdx), -sep, -sep, 0, lensK)
@@ -481,7 +550,18 @@ void main() {
         GLES20.glUniform2f(sCyl, thMax, thMax / ea * heightScale)
         GLES20.glUniform1f(sCurved, if (curved) 1f else 0f)
         val screenH = if (curved) thMax / ea * heightScale else hh
-        GLES20.glUniform1f(sRoom, if (room) 1f else 0f)
+        val ar = viewMode == MODE_AR
+        GLES20.glUniform1f(sRoom, if (room && !ar) 1f else 0f)
+        GLES20.glUniform1f(sPass, if (ar && camFrames > 0) 1f else 0f)
+        GLES20.glUniform1f(sOpacity, if (ar) screenOpacity.coerceIn(0.2f, 1f) else 1f)
+        GLES20.glUniform1f(sCamGain, camGain)
+        val ws = worldScale.coerceIn(0.5f, 2f)
+        val flip = if (camFlip) -1f else 1f
+        GLES20.glUniform2f(sCamTan, camTanX / ws * flip, camTanY / ws * flip)   // mundo más grande = la cámara ocupa más
+        GLES20.glUniformMatrix4fv(sCamMat, 1, false, camMatrix, 0)
+        GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
+        GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTexId)
+        GLES20.glUniform1i(sCam, 2)
         GLES20.glUniform2f(sHalfH, screenH + 0.12f, screenH)
         GLES20.glUniform4f(sPan, PANEL[0], PANEL[1], PANEL[2], PANEL[3])
         GLES20.glUniform2f(sMenu, Math.cos(menuYaw.toDouble()).toFloat(), Math.sin(menuYaw.toDouble()).toFloat())
@@ -654,6 +734,8 @@ void main() {
         surfaceTexture?.release()
         surface = null
         surfaceTexture = null
+        camTexture?.release()
+        camTexture = null
     }
 
     private fun buildProgram(fragment: String = FS): Int {

@@ -16,20 +16,39 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 
-/** Inicio: pega un enlace o abre un archivo y míralo en VR; tus enlaces guardados; cuenta. */
+/**
+ * Inicio: eliges el tipo de vídeo (normal, VR o Passthrough AR), pegas un enlace o abres un archivo y se abre
+ * con los ajustes ideales de ese tipo; tus enlaces guardados; cuenta.
+ */
 class MainActivity : Activity() {
 
     private val layouts = arrayOf(
         Layout.MONO to "2D · pantalla gigante",
         Layout.LR_FULL to "3D lado a lado",
         Layout.TB to "3D arriba-abajo",
-        Layout.LR_HALF to "3D lado a lado (comprimido)"
+        Layout.LR_HALF to "3D lado a lado (comprimido)",
+        Layout.AUTO to "Auto (detecta si es 3D)"
     )
     private var layoutIdx = 0
+    private var kind = VideoKind.VR
+    private val tabs = HashMap<VideoKind, android.widget.Button>()
+    private lateinit var kindHint: TextView
+    private lateinit var btnPlay: android.widget.Button
 
     companion object {
         /** Formatos de Inicio, en el mismo orden que el botón «Formato». */
-        val LAYOUTS = arrayOf(Layout.MONO, Layout.LR_FULL, Layout.TB, Layout.LR_HALF)
+        val LAYOUTS = arrayOf(Layout.MONO, Layout.LR_FULL, Layout.TB, Layout.LR_HALF, Layout.AUTO)
+
+        /** Sección elegida en Inicio (se recuerda). */
+        fun currentKind(ctx: Context) = VideoKind.of(ctx.getSharedPreferences("home", MODE_PRIVATE).getInt("kind", VideoKind.VR.ordinal))
+
+        /** Formato elegido para la sección actual: los vídeos normales siempre en 2D. */
+        fun currentLayout(ctx: Context): Layout {
+            val k = currentKind(ctx)
+            if (k == VideoKind.NORMAL) return Layout.MONO
+            val p = ctx.getSharedPreferences("home", MODE_PRIVATE)
+            return LAYOUTS.getOrElse(p.getInt("layoutIdx_" + k.name, p.getInt("layoutIdx", 0))) { Layout.MONO }
+        }
     }
 
     private lateinit var urlField: EditText
@@ -54,7 +73,8 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!gate()) return
-        layoutIdx = prefs.getInt("layoutIdx", 0).coerceIn(0, layouts.size - 1)
+        kind = currentKind(this)
+        layoutIdx = layoutIdxFor(kind)
         PrepQueue.init(this)
         Immersion.init(this)
 
@@ -73,8 +93,29 @@ class MainActivity : Activity() {
         chip.background = Ui.rounded(this, Ui.CARD, 20, Ui.LINE)
         chip.setPadding(Ui.dp(this, 14), Ui.dp(this, 8), Ui.dp(this, 14), Ui.dp(this, 8))
         chip.setOnClickListener { startActivity(Intent(this, if (Session.loggedIn(this)) AccountActivity::class.java else AuthActivity::class.java)) }
+        val gear = Ui.text(this, "⚙", 22f, Ui.GOLD, true)
+        gear.gravity = Gravity.CENTER
+        gear.contentDescription = "Ajustes generales"
+        gear.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4))
+        gear.setOnClickListener { startActivity(Intent(this, SettingsActivity::class.java)) }
+        header.addView(gear, LinearLayout.LayoutParams(-2, -2))
         header.addView(chip, LinearLayout.LayoutParams(-2, -2))
-        col.addView(header, Ui.lp(-1, -2, bottom = Ui.dp(this, 22)))
+        col.addView(header, Ui.lp(-1, -2, bottom = Ui.dp(this, 18)))
+
+        // Tres secciones: cada una abre el visor con los ajustes ideales para ese tipo de vídeo.
+        val tabRow = LinearLayout(this)
+        tabRow.orientation = LinearLayout.HORIZONTAL
+        for ((i, k) in VideoKind.values().withIndex()) {
+            val b = Ui.button(this, k.icon + "\n" + k.label, false) { selectKind(k) }
+            b.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f)
+            b.minHeight = Ui.dp(this, 64); b.minimumHeight = Ui.dp(this, 64)
+            b.setPadding(Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8))
+            tabs[k] = b
+            tabRow.addView(b, Ui.lp(0, -2, right = if (i < 2) Ui.dp(this, 8) else 0).also { it.weight = 1f })
+        }
+        col.addView(tabRow, Ui.lp(-1, -2, bottom = Ui.dp(this, 8)))
+        kindHint = Ui.text(this, "", 12f, Ui.GOLD)
+        col.addView(kindHint, Ui.lp(-1, -2, bottom = Ui.dp(this, 12)))
 
         // Tarjeta principal: pegar enlace
         val hero = LinearLayout(this)
@@ -82,14 +123,14 @@ class MainActivity : Activity() {
         hero.background = Ui.hero(this, 22)
         val hp = Ui.dp(this, 18)
         hero.setPadding(hp, hp, hp, hp)
-        hero.addView(Ui.text(this, "Pega un enlace.\nPonte las gafas.", 22f, Ui.TXT, true).also { it.typeface = android.graphics.Typeface.SERIF })
+        hero.addView(Ui.text(this, "Pega un enlace.", 22f, Ui.TXT, true).also { it.typeface = android.graphics.Typeface.SERIF })
         hero.addView(Ui.text(this, "Enlace directo (.mp4, .webm, .m3u8) o una página con el video.", 12f, Ui.GOLD), Ui.lp(-1, -2, top = Ui.dp(this, 6), bottom = Ui.dp(this, 12)))
         urlField = Ui.input(this, "https://…")
         urlField.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
         hero.addView(urlField, Ui.lp(-1, -2, bottom = Ui.dp(this, 10)))
         btnLayout = Ui.button(this, "", false) {
             layoutIdx = (layoutIdx + 1) % layouts.size
-            prefs.edit().putInt("layoutIdx", layoutIdx).apply()
+            prefs.edit().putInt("layoutIdx_" + kind.name, layoutIdx).apply()
             updateLayoutBtn()
         }
         hero.addView(btnLayout, Ui.lp(-1, -2, bottom = Ui.dp(this, 10)))
@@ -97,7 +138,8 @@ class MainActivity : Activity() {
         row.orientation = LinearLayout.HORIZONTAL
         row.addView(Ui.button(this, "Pegar", false) { paste() }, Ui.lp(0, -2, right = Ui.dp(this, 8)).also { it.weight = 1f })
         row.addView(Ui.button(this, "Guardar", false) { saveCurrent() }, Ui.lp(0, -2, right = Ui.dp(this, 8)).also { it.weight = 1f })
-        row.addView(Ui.button(this, "▶ Ver en VR", true) { playTyped() }, Ui.lp(0, -2).also { it.weight = 1.4f })
+        btnPlay = Ui.button(this, kind.play, true) { playTyped() }
+        row.addView(btnPlay, Ui.lp(0, -2).also { it.weight = 1.4f })
         hero.addView(row)
         btnScript = Ui.button(this, "📳  Preparar la vibración sin verlo", false) {
             typedUrl()?.let { u -> find(u) { prepareScript(it) } }
@@ -106,8 +148,6 @@ class MainActivity : Activity() {
         status = Ui.text(this, "", 13f, Ui.GOLD)
         hero.addView(status, Ui.lp(-1, -2, top = Ui.dp(this, 8)))
         col.addView(hero, Ui.lp(-1, -2, bottom = Ui.dp(this, 12)))
-
-        col.addView(Ui.button(this, "📂  Abrir un video de mi móvil", false) { openVideo() }, Ui.lp(-1, -2, bottom = Ui.dp(this, 12)))
 
         hapticRow = Screens.card(this)
         hapticText = Ui.text(this, "", 13f, Ui.MUT)
@@ -146,12 +186,14 @@ class MainActivity : Activity() {
         linksBox.orientation = LinearLayout.VERTICAL
         col.addView(linksBox, Ui.lp(-1, -2))
 
-        col.addView(Ui.text(this, "Recientes de mi móvil", 15f, Ui.GOLD, true), Ui.lp(-1, -2, top = Ui.dp(this, 18), bottom = Ui.dp(this, 8)))
+        // Vídeos del propio móvil: al final.
+        col.addView(Ui.text(this, "Vídeos de mi móvil", 15f, Ui.GOLD, true), Ui.lp(-1, -2, top = Ui.dp(this, 18), bottom = Ui.dp(this, 8)))
+        col.addView(Ui.button(this, "📂  Abrir un video de mi móvil", false) { openVideo() }, Ui.lp(-1, -2, bottom = Ui.dp(this, 10)))
         recentBox = LinearLayout(this)
         recentBox.orientation = LinearLayout.VERTICAL
         col.addView(recentBox, Ui.lp(-1, -2))
 
-        updateLayoutBtn()
+        selectKind(kind)
         setContentView(scroll)
     }
 
@@ -213,12 +255,35 @@ class MainActivity : Activity() {
     /** Analiza el video entero en segundo plano, para tenerlo listo antes de verlo. */
     private fun prepareScript(p: Playable) {
         val src = VideoSource(Uri.parse(p.url), p.hls, p.referer, p.label)
-        Haptics.open(src, layouts[layoutIdx].first, 0L, follow = false)
+        Haptics.open(src, prepLayout(p.label), 0L, follow = false)
         setStatus("Preparando la vibración. Puedes salir de la app.")
     }
 
     private fun updateLayoutBtn() {
         btnLayout.text = "Formato: " + layouts[layoutIdx].second + "  ⟳"
+        btnLayout.visibility = if (kind == VideoKind.NORMAL) android.view.View.GONE else android.view.View.VISIBLE
+    }
+
+    private fun layoutIdxFor(k: VideoKind) = prefs.getInt("layoutIdx_" + k.name, prefs.getInt("layoutIdx", 0)).coerceIn(0, layouts.size - 1)
+
+    /** Formato con el que se abre: los vídeos normales, en 2D. */
+    private fun chosenLayout(): Layout = if (kind == VideoKind.NORMAL) Layout.MONO else layouts[layoutIdx].first
+
+    /** Para preparar la vibración sin ver el vídeo: «Auto» se decide por el nombre. */
+    private fun prepLayout(label: String): Layout = chosenLayout().let { if (it == Layout.AUTO) StereoDetect.detect(label, 0, 0) else it }
+
+    private fun selectKind(k: VideoKind) {
+        kind = k
+        prefs.edit().putInt("kind", k.ordinal).apply()
+        layoutIdx = layoutIdxFor(k)
+        for ((t, b) in tabs) {
+            val on = t == k
+            b.background = if (on) Ui.accent(this, 18) else Ui.rounded(this, android.graphics.Color.parseColor("#240C15"), 18, Ui.LINE)
+            b.setTextColor(if (on) android.graphics.Color.WHITE else Ui.MUT)
+        }
+        kindHint.text = k.hint
+        btnPlay.text = k.play
+        updateLayoutBtn()
     }
 
     private fun refreshChip() {
@@ -281,7 +346,7 @@ class MainActivity : Activity() {
                 setStatus("Guardado ✓")
                 refreshLinks()
                 if (Haptics.enabled && Haptics.prepOnSave) {
-                    PrepQueue.add(u, layouts[layoutIdx].first, title)
+                    PrepQueue.add(u, prepLayout(title), title)
                     setStatus("Guardado ✓ · preparando su vibración en segundo plano")
                 }
             }.onFailure { limitOrError(it) }
@@ -334,10 +399,10 @@ class MainActivity : Activity() {
         i.data = Uri.parse(p.url)
         i.putExtra("name", p.label)
         i.putExtra("live", true)
-        i.putExtra("vr", true)
+        i.putExtra("kind", kind.ordinal)
         i.putExtra("hls", p.hls)
         i.putExtra("referer", p.referer)
-        i.putExtra("layout", layouts[layoutIdx].first.ordinal)
+        i.putExtra("layout", chosenLayout().ordinal)
         startActivity(i)
     }
 
@@ -408,6 +473,8 @@ class MainActivity : Activity() {
                 val i = Intent(this, PlayerActivity::class.java)
                 i.data = Uri.parse(e.uri)
                 i.putExtra("name", e.name)
+                i.putExtra("kind", kind.ordinal)
+                localLayout()?.let { i.putExtra("layout", it.ordinal) }
                 i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 startActivity(i)
             }
@@ -425,6 +492,9 @@ class MainActivity : Activity() {
             recentBox.addView(row, Ui.lp(-1, -2, bottom = Ui.dp(this, 8)))
         }
     }
+
+    /** Archivos del móvil: en «Normales» el formato se detecta solo; en VR y AR, el elegido. */
+    private fun localLayout(): Layout? = if (kind == VideoKind.NORMAL) null else layouts[layoutIdx].first
 
     @Suppress("DEPRECATION")
     private fun openVideo() {
@@ -459,6 +529,8 @@ class MainActivity : Activity() {
             val i = Intent(this, PlayerActivity::class.java)
             i.data = u
             i.putExtra("name", name)
+            i.putExtra("kind", kind.ordinal)
+            localLayout()?.let { i.putExtra("layout", it.ordinal) }
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             startActivity(i)
         }

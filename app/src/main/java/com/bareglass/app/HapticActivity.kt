@@ -41,7 +41,6 @@ class HapticActivity : Activity() {
     private lateinit var saved: TextView
     private val listener: () -> Unit = { refresh() }
     private val main = Handler(Looper.getMainLooper())
-    private var refreshImmersion: () -> Unit = {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -93,9 +92,9 @@ class HapticActivity : Activity() {
         opt.addView(Ui.text(this, "En videos 3D se analiza un solo ojo, según el formato elegido. «Automática» busca sola la parte de la imagen con el movimiento más rítmico y la va cambiando si hace falta. Un cambio de zona se aplica al volver a abrir el video.", 12f, Ui.MUT), Ui.lp(-1, -2, top = Ui.dp(this, 6)))
         body.addView(opt, Ui.lp(-1, -2, bottom = g))
 
-        val imm = Screens.card(this)
-        refreshImmersion = ImmersionUi.build(this, imm, extras = true)
-        body.addView(imm, Ui.lp(-1, -2, bottom = g))
+        body.addView(Ui.button(this, "⚙  Intensidad, vibración con el sonido y cola: en Ajustes generales", false) {
+            startActivity(android.content.Intent(this, SettingsActivity::class.java))
+        }, Ui.lp(-1, -2, bottom = g))
 
         val bg = Screens.card(this)
         bg.addView(Ui.text(this, "Segundo plano", 16f, Ui.GOLD, true))
@@ -153,13 +152,7 @@ class HapticActivity : Activity() {
         super.onPause()
     }
 
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        if (requestCode == ImmersionUi.MIC_REQUEST) { ImmersionUi.onMicResult(this, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED); refreshImmersion(); return }
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-    }
-
     private fun refresh() {
-        refreshImmersion()
         body.visibility = if (Haptics.enabled) View.VISIBLE else View.GONE
         linkText.text = Haptics.linkText
         btnLink.text = if (Haptics.link == null) "Conectar" else "Desconectar"
