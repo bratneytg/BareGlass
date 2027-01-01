@@ -111,6 +111,17 @@ object Ui {
         return e
     }
 
+    /** Barra de progreso horizontal (0..100) con los colores de la app. */
+    fun progress(ctx: Context): android.widget.ProgressBar {
+        val b = android.widget.ProgressBar(ctx, null, android.R.attr.progressBarStyleHorizontal)
+        b.max = 100
+        b.isIndeterminate = false
+        b.progressTintList = android.content.res.ColorStateList.valueOf(ACC)
+        b.progressBackgroundTintList = android.content.res.ColorStateList.valueOf(LINE)
+        b.minimumHeight = dp(ctx, 8)
+        return b
+    }
+
     fun lp(w: Int, h: Int, top: Int = 0, bottom: Int = 0, left: Int = 0, right: Int = 0): LinearLayout.LayoutParams {
         val p = LinearLayout.LayoutParams(w, h)
         p.setMargins(left, top, right, bottom)

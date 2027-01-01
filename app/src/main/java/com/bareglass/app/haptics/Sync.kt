@@ -18,7 +18,34 @@ class Sync {
 
     fun reset() { next = -1L; level = 0; last = -1; active = false }
 
-    fun at(t: Long): Command? {
+    // Dónde está el aparato (estimado): el último recorrido mandado y cuándo empezó.
+    private var fromPos = -1
+    private var toPos = -1
+    private var moveStart = 0L
+    private var moveDur = 0L
+    /** Órdenes dadas desde la última vez que se leyeron, para el registro. */
+    var moves = 0; var levels = 0
+    val lastLevel: Int get() = level
+
+    /** Posición estimada del aparato (0..100), o -1 si todavía no se ha movido. */
+    fun estimate(now: Long = nowMs()): Int {
+        if (toPos < 0) return -1
+        if (moveDur <= 0 || now >= moveStart + moveDur) return toPos
+        val f = ((now - moveStart).toFloat() / moveDur).coerceIn(0f, 1f)
+        return (fromPos + (toPos - fromPos) * f).toInt()
+    }
+
+    /**
+     * Orden para quedarse quieto donde está: algunos aparatos de vaivén terminan el recorrido
+     * en curso aunque reciban «parar», así que se les manda ir a su posición actual.
+     */
+    fun hold(now: Long = nowMs()): Command {
+        val p = estimate(now)
+        if (p >= 0) { fromPos = p; toPos = p; moveDur = 0 }
+        return Command(if (p >= 0) Move(p, 80) else null, 0)
+    }
+
+    fun at(t: Long, now: Long = nowMs()): Command? {
         // Un salto en el vídeo obliga a recolocarse despacio.
         val jump = last < 0 || t < last - 200 || t > last + 1000
         last = t
@@ -35,6 +62,12 @@ class Sync {
         val lv = if (q != level && (kotlin.math.abs(q - level) >= 4 || q == 0)) q else null
         if (lv != null) level = lv
         if (mv == null && lv == null) return null
+        if (mv != null) {
+            val cur = estimate(now)
+            fromPos = if (cur >= 0) cur else mv.pos; toPos = mv.pos; moveStart = now; moveDur = mv.ms.toLong()
+            moves++
+        }
+        if (lv != null) levels++
         active = true
         return Command(mv, lv)
     }
@@ -48,7 +81,10 @@ class Sync {
         return a.pos + ((b.pos - a.pos) * (t - a.at) / (b.at - a.at).coerceAtLeast(1)).toInt()
     }
 
-    companion object { const val MAX_AHEAD_MS = 10_000L }
+    companion object {
+        const val MAX_AHEAD_MS = 10_000L
+        fun nowMs() = System.nanoTime() / 1_000_000
+    }
 
     /** Primer punto posterior a t. */
     private fun index(l: List<Action>, t: Long): Int {

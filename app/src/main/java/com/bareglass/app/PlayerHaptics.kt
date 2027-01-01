@@ -8,9 +8,11 @@ import android.os.Looper
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import com.bareglass.app.haptics.Funscript
@@ -38,6 +40,10 @@ class PlayerHaptics(
     private lateinit var btn: Button
     private lateinit var status: TextView
     private lateinit var more: LinearLayout
+    private lateinit var bar: ProgressBar
+    private lateinit var btnLog: Button
+    private var lastSummary = 0L
+    private var lastUi = 0L
     private val listener: () -> Unit = { refresh() }
 
     init {
@@ -46,13 +52,32 @@ class PlayerHaptics(
         on = used
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
-                if (!isPlaying) { stopDevice(); HapticService.playing = false }
+                if (!isPlaying) {
+                    val why = when (player.playbackState) {
+                        Player.STATE_BUFFERING -> "el vídeo se está cargando"
+                        Player.STATE_ENDED -> "fin del vídeo"
+                        else -> "vídeo en pausa"
+                    }
+                    if (on) AppLog.info(V, "⏸ " + why.replaceFirstChar { it.uppercase() } + " en " + AppLog.t(player.currentPosition) + ".")
+                    stopDevice(if (on) why else null)
+                    HapticService.playing = false
+                } else if (on) {
+                    AppLog.info(V, "▶ Reproduciendo desde " + AppLog.t(player.currentPosition) + ".")
+                    if (!Haptics.ready) {
+                        AppLog.warn(V, "El vídeo va, pero no hay aparato conectado: no se envía nada.")
+                        AppLog.tip("no-device", V, "Abre Intiface, inicia el servidor y pulsa «Conectar aparato» en ⚙ o en Vibración.")
+                    }
+                }
             }
-            override fun onPositionDiscontinuity(o: Player.PositionInfo, n: Player.PositionInfo, reason: Int) { sync.reset() }
+            override fun onPositionDiscontinuity(o: Player.PositionInfo, n: Player.PositionInfo, reason: Int) {
+                if (on && reason == Player.DISCONTINUITY_REASON_SEEK) AppLog.info(V, "Salto de " + AppLog.t(o.positionMs) + " a " + AppLog.t(n.positionMs) + ": el aparato se recoloca despacio.")
+                sync.reset()
+            }
+            override fun onPlayerError(e: PlaybackException) { AppLog.error(V, "El visor no puede reproducir: " + e.errorCodeName + (e.cause?.message?.let { " · " + it.take(100) } ?: "")) }
             override fun onPlaybackStateChanged(state: Int) { if (state == Player.STATE_READY) openJob() }
         })
         Haptics.listen(listener)
-        HapticService.onStop = { player.pause(); on = false; stopDevice(); refresh() }
+        HapticService.onStop = { player.pause(); on = false; stopDevice("«Parar» desde la notificación"); refresh() }
     }
 
     private val tick = object : Runnable {
@@ -66,8 +91,11 @@ class PlayerHaptics(
                 if (player.isPlaying && Haptics.ready) {
                     if (!HapticService.playing) { HapticService.playing = true; HapticService.start(a) }
                     sync.at(pos + Haptics.offsetMs)?.let { Haptics.send(it) }
+                    summary(job, pos)
                 }
             }
+            val now = System.currentTimeMillis()
+            if (now - lastUi > 1000) { lastUi = now; refresh() }
             main.postDelayed(this, if (on && player.isPlaying) 15L else 300L)
         }
     }
@@ -88,25 +116,53 @@ class PlayerHaptics(
 
     fun toggle() {
         if (on) {
-            on = false; stopDevice(); HapticService.playing = false
+            AppLog.info(V, "Vibración apagada para este vídeo.")
+            on = false; stopDevice("vibración apagada"); HapticService.playing = false
             if (Haptics.job === seenJob) Haptics.close()
             seenJob = null
         } else {
             if (!Haptics.enabled) Haptics.enabled = true
             HapticActivity.askNotifications(a)
             used = true; on = true
+            AppLog.info(V, "Vibración encendida para este vídeo.")
             if (Haptics.link == null) Haptics.connect()
             openJob()
         }
         refresh()
     }
 
-    private fun stopDevice() { if (sync.active) Haptics.halt(); sync.reset() }
+    /** Para el aparato y lo deja quieto donde está. [why] sale en el registro. */
+    private fun stopDevice(why: String? = null) {
+        if (Haptics.link != null) Haptics.halt(why, sync.hold())
+        sync.reset()
+    }
+
+    /** Cada 5 s, qué se ha mandado al aparato y si falta script. */
+    private fun summary(job: Haptics.Job, pos: Long) {
+        val now = System.currentTimeMillis()
+        if (lastSummary == 0L) { lastSummary = now; sync.moves = 0; sync.levels = 0; return }
+        if (now - lastSummary < 5000) return
+        val secs = (now - lastSummary) / 1000
+        lastSummary = now
+        val m = sync.moves; val l = sync.levels
+        sync.moves = 0; sync.levels = 0
+        if (m == 0 && l == 0 && sync.lastLevel == 0) {
+            val c = job.coveredMs
+            AppLog.warn(V, "${secs} s sin órdenes en " + AppLog.t(pos) + ": " + when {
+                job.error != null -> "el análisis ha fallado."
+                job.stroke.isEmpty() && job.vibration.isEmpty() -> "todavía no hay script (" + (if (c > 0) "analizado " + AppLog.t(c) else "empezando") + ")."
+                job.running && job.frontierMs < pos -> "el análisis va por detrás (" + AppLog.t(job.frontierMs) + "): esperando."
+                else -> "en esta parte no hay movimiento repetido."
+            })
+        } else {
+            AppLog.info("Sincronía", "${secs} s: $m recorridos y $l cambios de vibración enviados · posición ~${sync.estimate().coerceAtLeast(0)} % · vibración ${sync.lastLevel} % · adelanto ${Haptics.offsetMs} ms.")
+        }
+    }
 
     /** ¿Debe seguir el video al salir de la app o apagar la pantalla? Solo con el aparato conectado. */
     fun keepsPlaying(): Boolean {
         val k = on && Haptics.background && Haptics.ready && player.isPlaying && !a.isFinishing
-        if (!k) { stopDevice(); HapticService.playing = false }
+        if (!k) { stopDevice(if (on) "la app pasa a segundo plano" else null); HapticService.playing = false }
         return k
     }
 
@@ -118,7 +174,7 @@ class PlayerHaptics(
         Haptics.unlisten(listener)
         HapticService.onStop = null
         HapticService.playing = false
-        Haptics.halt()
+        Haptics.halt(if (on) "se cierra el visor" else null, sync.hold())
         // Si se estaba preparando el video entero, sigue en segundo plano.
         if (seenJob?.follow == true && Haptics.job === seenJob) Haptics.close()
     }
@@ -127,10 +183,14 @@ class PlayerHaptics(
 
     fun buildSettings(sp: LinearLayout) {
         val gap = Ui.dp(a, 8)
+        btnLog = Ui.button(a, "", false) { AppLog.shown = !AppLog.shown; onLogToggled?.invoke(); refresh() }
+        sp.addView(btnLog, Ui.lp(-1, -2, top = gap))
         btn = Ui.button(a, "", false) { toggle() }
         sp.addView(btn, Ui.lp(-1, -2, top = gap, bottom = gap))
         status = Ui.text(a, "", 13f, Ui.MUT)
-        sp.addView(status, Ui.lp(-1, -2, bottom = gap))
+        sp.addView(status, Ui.lp(-1, -2, bottom = Ui.dp(a, 4)))
+        bar = Ui.progress(a)
+        sp.addView(bar, Ui.lp(-1, -2, bottom = gap))
         more = LinearLayout(a)
         more.orientation = LinearLayout.VERTICAL
         more.addView(Ui.button(a, "Conectar aparato", false) { if (Haptics.link == null) Haptics.connect() else Haptics.disconnect() }.also { it.tag = "link" }, Ui.lp(-1, -2, bottom = gap))
@@ -160,6 +220,7 @@ class PlayerHaptics(
         if (released || !::btn.isInitialized) return
         if (!Haptics.enabled && on) { on = false; used = false }
         onState(if (!used) 0 else if (on) 2 else 1)
+        btnLog.text = "📋 Registro en pantalla: " + (if (AppLog.shown) "sí" else "no")
         btn.text = "📳 Vibración: " + (if (on) "sí" else "no")
         more.visibility = if (on) View.VISIBLE else View.GONE
         status.visibility = if (on) View.VISIBLE else View.GONE
@@ -172,9 +233,12 @@ class PlayerHaptics(
             j.error != null -> j.error!!
             j.imported -> "Usando tu funscript (${j.stroke.size} puntos)."
             j.finished -> if (j.stroke.isEmpty()) "No he encontrado movimiento repetido." else "Script listo."
-            else -> "Preparando el script: va por " + Ui.fmtTime(j.frontierMs) + "."
+            else -> "Preparando el script: " + HapticService.progress(j) + " (va por " + Ui.fmtTime(j.frontierMs) + ")."
         }
         status.text = Haptics.linkText + "\n" + script
+        val pr = if (on && j != null && j.running) j.progress() else -1
+        bar.visibility = if (pr >= 0) View.VISIBLE else View.GONE
+        if (pr >= 0) bar.progress = pr
     }
 
     private fun key() = source().let { ScriptKeys.of(it.uri.toString(), it.referer) }
@@ -210,5 +274,8 @@ class PlayerHaptics(
 
     private fun toast(s: String) = Toast.makeText(a, s, Toast.LENGTH_LONG).show()
 
-    private companion object { const val OPEN = 71; const val SAVE = 72 }
+    /** El visor lo usa para mostrar u ocultar su registro en pantalla. */
+    var onLogToggled: (() -> Unit)? = null
+
+    private companion object { const val OPEN = 71; const val SAVE = 72; const val V = "Vídeo" }
 }

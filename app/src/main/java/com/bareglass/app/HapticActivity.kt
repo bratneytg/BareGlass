@@ -14,6 +14,8 @@ import android.view.Gravity
 import android.view.View
 import android.widget.Button
 import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
@@ -31,6 +33,11 @@ class HapticActivity : Activity() {
     private lateinit var btnTest: Button
     private lateinit var work: TextView
     private lateinit var btnCancel: Button
+    private lateinit var bar: ProgressBar
+    private lateinit var logText: TextView
+    private lateinit var logWrap: LinearLayout
+    private val onLog: () -> Unit = { refreshLog() }
+    private val ticker = object : Runnable { override fun run() { refresh(); main.postDelayed(this, 1000) } }
     private lateinit var saved: TextView
     private val listener: () -> Unit = { refresh() }
     private val main = Handler(Looper.getMainLooper())
@@ -90,6 +97,8 @@ class HapticActivity : Activity() {
         bg.addView(Ui.text(this, "El video continúa solo con sonido y el aparato conectado. Siempre puedes pararlo desde la notificación.", 12f, Ui.MUT))
         work = Ui.text(this, "", 14f, Ui.TXT)
         bg.addView(work, Ui.lp(-1, -2, top = Ui.dp(this, 10)))
+        bar = Ui.progress(this)
+        bg.addView(bar, Ui.lp(-1, -2, top = Ui.dp(this, 6)))
         btnCancel = Ui.button(this, "Cancelar la preparación", false) { Haptics.close() }
         bg.addView(btnCancel, Ui.lp(-1, -2, top = Ui.dp(this, 8)))
         body.addView(bg, Ui.lp(-1, -2, bottom = g))
@@ -103,15 +112,38 @@ class HapticActivity : Activity() {
                 .setNegativeButton("Cancelar", null).show()
         })
         body.addView(st)
+
+        // Registro: fuera de «body» para poder verlo aunque la vibración esté apagada.
+        val lg = Screens.card(this)
+        lg.addView(Ui.text(this, "📋  Registro", 16f, Ui.GOLD, true))
+        lg.addView(Ui.text(this, "Cuenta en frases qué hace la app (aparato, análisis, script, envíos), qué falla y qué se podría mejorar. Solo se guarda en memoria y no sale del móvil.", 12f, Ui.MUT), Ui.lp(-1, -2, top = Ui.dp(this, 4)))
+        lg.addView(toggle("Mostrar el registro en pantalla (también en el visor)", AppLog.shown) { AppLog.shown = it; refreshLog() })
+        logWrap = LinearLayout(this)
+        logWrap.orientation = LinearLayout.VERTICAL
+        logText = Ui.text(this, "", 11f, Ui.TXT).also { it.typeface = android.graphics.Typeface.MONOSPACE; it.setTextIsSelectable(true) }
+        logText.background = Ui.rounded(this, android.graphics.Color.parseColor("#0D0407"), 10, Ui.LINE)
+        logText.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8))
+        logWrap.addView(logText, Ui.lp(-1, -2, top = Ui.dp(this, 6)))
+        val row = LinearLayout(this)
+        for ((label, act) in listOf<Pair<String, () -> Unit>>("Ver todo" to { showAll() }, "Copiar" to { copyLog() }, "Compartir" to { shareLog() }, "Borrar" to { AppLog.clear() })) {
+            row.addView(Ui.button(this, label, false, act).also { it.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f); it.setPadding(Ui.dp(this, 6), 0, Ui.dp(this, 6), 0) },
+                Ui.lp(0, -2, top = Ui.dp(this, 8), right = Ui.dp(this, 4)).also { it.weight = 1f })
+        }
+        logWrap.addView(row)
+        lg.addView(logWrap)
+        col.addView(lg, Ui.lp(-1, -2, top = g))
         setContentView(scroll)
         refresh()
     }
 
-    override fun onResume() { super.onResume(); Haptics.listen(listener); refresh() }
+    override fun onResume() {
+        super.onResume(); Haptics.listen(listener); AppLog.listen(onLog); refresh(); refreshLog()
+        main.post(ticker)
+    }
     override fun onPause() {
-        Haptics.unlisten(listener)
+        Haptics.unlisten(listener); AppLog.unlisten(onLog)
         main.removeCallbacksAndMessages(null)
-        if (testing) { testing = false; Haptics.halt() }
+        if (testing) { testing = false; Haptics.halt("prueba interrumpida") }
         super.onPause()
     }
 
@@ -124,9 +156,13 @@ class HapticActivity : Activity() {
         work.text = when {
             j == null -> "Ahora mismo no se está preparando ningún script."
             j.error != null -> j.error
-            j.running -> "Preparando «" + j.source.name + "»: " + HapticService.progress(j)
+            j.running -> "Preparando «" + j.source.name + "»: " + HapticService.progress(j) +
+                (if (j.speed > 0f) " · " + String.format(java.util.Locale.US, "%.1f", j.speed) + "× más rápido que verlo" else "")
             else -> "Listo: «" + j.source.name + "»"
         }
+        val pr = if (j != null && j.running) j.progress() else -1
+        bar.visibility = if (pr >= 0) View.VISIBLE else View.GONE
+        if (pr >= 0) bar.progress = pr
         btnCancel.visibility = if (j?.running == true) View.VISIBLE else View.GONE
         saved.text = "Scripts guardados: " + ScriptStore.count(this)
     }
@@ -138,7 +174,32 @@ class HapticActivity : Activity() {
         val steps = listOf(35 to 1200, 65 to 1200, 35 to 1000, 65 to 1000, 50 to 1200)
         var at = 0L
         for ((p, ms) in steps) { main.postDelayed({ Haptics.send(Sync.Command(Sync.Move(p, ms), 25)) }, at); at += ms }
-        main.postDelayed({ testing = false; Haptics.halt() }, at)
+        AppLog.info("Aparato", "Prueba: movimiento suave de ${at / 1000} s.")
+        main.postDelayed({ testing = false; Haptics.halt("fin de la prueba") }, at)
+    }
+
+    private fun refreshLog() {
+        logWrap.visibility = if (AppLog.shown) View.VISIBLE else View.GONE
+        if (AppLog.shown) logText.text = AppLog.render(40)
+    }
+
+    private fun showAll() {
+        val t = Ui.text(this, AppLog.plain().ifEmpty { "Registro vacío." }, 11f, Ui.TXT).also { it.typeface = android.graphics.Typeface.MONOSPACE; it.setTextIsSelectable(true) }
+        val p = Ui.dp(this, 12); t.setPadding(p, p, p, p)
+        val sv = ScrollView(this); sv.addView(t)
+        sv.post { sv.fullScroll(View.FOCUS_DOWN) }
+        AlertDialog.Builder(this).setTitle("Registro (${AppLog.size()} líneas)").setView(sv).setPositiveButton("Cerrar", null).show()
+    }
+
+    private fun copyLog() {
+        val cm = getSystemService(android.content.ClipboardManager::class.java)
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Registro BareGlass", AppLog.plain()))
+        android.widget.Toast.makeText(this, "Registro copiado.", android.widget.Toast.LENGTH_SHORT).show()
+    }
+
+    private fun shareLog() {
+        val i = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, AppLog.plain())
+        try { startActivity(Intent.createChooser(i, "Compartir el registro")) } catch (_: Exception) { }
     }
 
     private fun openIntiface() {

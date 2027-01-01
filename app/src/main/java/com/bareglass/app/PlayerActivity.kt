@@ -41,6 +41,7 @@ class PlayerActivity : Activity() {
     private lateinit var source: VideoSource
     private lateinit var haptics: PlayerHaptics
     private lateinit var overlay: FrameLayout
+    private lateinit var logView: LogOverlay
     private lateinit var settingsPanel: ScrollView
     private lateinit var tvTitle: TextView
     private lateinit var tvPos: TextView
@@ -314,6 +315,11 @@ class PlayerActivity : Activity() {
             true
         }
 
+        // Registro en pantalla: debajo de los controles y sin recoger toques.
+        logView = LogOverlay(this)
+        root.addView(logView, FrameLayout.LayoutParams(-1, -1))
+        haptics.onLogToggled = { logView.refresh() }
+
         overlay = FrameLayout(this)
         root.addView(overlay, FrameLayout.LayoutParams(-1, -1))
 
@@ -519,6 +525,7 @@ class PlayerActivity : Activity() {
     @Suppress("DEPRECATION")
     private fun applyMode() {
         val vr = renderer.viewMode == StereoRenderer.MODE_VR
+        if (::logView.isInitialized) logView.split = vr
         requestedOrientation = if (vr)
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         val tracked = vr && renderer.headTracker != null

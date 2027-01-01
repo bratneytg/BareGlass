@@ -9,6 +9,7 @@ import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import com.bareglass.app.AppLog
 
 /** Cliente de Intiface Central (protocolo Buttplug v3) por WebSocket local, sin librerías. */
 class Intiface(
@@ -27,6 +28,7 @@ class Intiface(
 
     /** Bloquea hasta que se cierra la conexión: llámalo desde un hilo propio. */
     fun run() {
+        AppLog.info(AREA, "Conectando con Intiface Central en $host:$port…")
         try {
             val s = Socket()
             socket = s
@@ -40,11 +42,22 @@ class Intiface(
             while (true) { val l = line(input); if (status.isEmpty()) status = l; if (l.isEmpty()) break }
             check(" 101 " in "$status ") { "respuesta inesperada: $status" }
             out = s.getOutputStream()
+            AppLog.ok(AREA, "Intiface ha contestado: conexión abierta.")
             if (closed) return
             send("RequestServerInfo", "\"ClientName\":\"BareGlass\",\"MessageVersion\":3")
             read(input)
         } catch (e: Exception) {
-            if (!closed) onState(if (out == null) "No encuentro Intiface. Ábrelo y pulsa el botón de iniciar." else "Se ha cortado la conexión con Intiface.", false)
+            if (!closed) {
+                onState(if (out == null) "No encuentro Intiface. Ábrelo y pulsa el botón de iniciar." else "Se ha cortado la conexión con Intiface.", false)
+                val why = (e.message ?: e.javaClass.simpleName).take(120)
+                if (out == null) {
+                    AppLog.error(AREA, "No encuentro Intiface en $host:$port ($why).")
+                    AppLog.tip("intiface-off", AREA, "Abre Intiface Central en este móvil y pulsa el botón grande de iniciar servidor; luego «Conectar». Quítale el ahorro de batería para que Android no la cierre.")
+                } else {
+                    AppLog.error(AREA, "Se ha cortado la conexión con Intiface ($why).")
+                    AppLog.tip("intiface-cut", AREA, "Si se corta a menudo, Android está cerrando Intiface en segundo plano: Ajustes → Aplicaciones → Intiface Central → Batería → Sin restricciones.")
+                }
+            }
         } finally { out = null; devices.clear(); runCatching { socket?.close() } }
     }
 
@@ -63,7 +76,7 @@ class Intiface(
             val data = ByteArray(len.toInt()); i.readFully(data)
             when (b0 and 15) {
                 0, 1 -> { msg.write(data); if (b0 and 128 != 0) { val s = msg.toString("UTF-8"); msg.reset(); handle(s) } }
-                8 -> { if (!closed) onState("Intiface se ha cerrado.", false); return }
+                8 -> { if (!closed) { onState("Intiface se ha cerrado.", false); AppLog.warn(AREA, "Intiface ha cerrado la conexión.") }; return }
                 9 -> frame(10, data)
             }
         }
@@ -78,14 +91,16 @@ class Intiface(
                     if (ping > 0) Thread { while (out != null) { Thread.sleep(ping / 2); runCatching { send("Ping") } } }.apply { isDaemon = true }.start()
                     send("RequestDeviceList"); send("StartScanning")
                     onState("Conectado a Intiface. Buscando el aparato…", false)
+                    AppLog.info(AREA, "Servidor «${b["ServerName"]}», protocolo v${(b["MessageVersion"] as? Double)?.toInt()}. Buscando aparatos por Bluetooth…")
                 }
                 "DeviceList" -> { (b["Devices"] as? List<*>)?.forEach { add(it as Map<*, *>) } }
                 "DeviceAdded" -> add(b)
                 "DeviceRemoved" -> {
-                    devices.remove((b["DeviceIndex"] as Double).toInt())
+                    val gone = devices.remove((b["DeviceIndex"] as Double).toInt())
+                    AppLog.warn(AREA, "Se ha desconectado «${gone?.name ?: "el aparato"}» (batería, distancia o apagado).")
                     onState(names() ?: "El aparato se ha desconectado.", devices.isNotEmpty())
                 }
-                "Error" -> onState("Intiface avisa: ${b["ErrorMessage"]}", devices.isNotEmpty())
+                "Error" -> { onState("Intiface avisa: ${b["ErrorMessage"]}", devices.isNotEmpty()); AppLog.error(AREA, "Intiface avisa: ${b["ErrorMessage"]}") }
             }
         }
     }
@@ -97,6 +112,15 @@ class Intiface(
         val d = Device((b["DeviceIndex"] as Double).toInt(), b["DeviceName"].toString(), (msgs["LinearCmd"] as? List<*>)?.size ?: 0, vib)
         devices[d.index] = d
         onState(names()!!, true)
+        val other = scalar.mapNotNull { (it as? Map<*, *>)?.get("ActuatorType")?.toString() }.filter { it != "Vibrate" } +
+            msgs.keys.map { it.toString() }.filter { it == "RotateCmd" }
+        val can = listOfNotNull(if (d.linear > 0) "vaivén" else null, if (vib.isNotEmpty()) "vibración (${vib.size} motor${if (vib.size > 1) "es" else ""})" else null)
+        if (can.isEmpty()) {
+            AppLog.error(AREA, "«${d.name}» conectado, pero no tiene vaivén ni vibración" + (if (other.isEmpty()) "." else " (tiene: ${other.distinct().joinToString()}).") + " BareGlass todavía no puede moverlo.")
+            AppLog.tip("unsupported", AREA, "Este aparato necesita soporte de rotación/oscilación en BareGlass: es una mejora pendiente.")
+        } else {
+            AppLog.ok(AREA, "Aparato listo: «${d.name}» · usa ${can.joinToString(" y ")}" + (if (other.isEmpty()) "." else " · no usa: ${other.distinct().joinToString()}."))
+        }
     }
 
     private fun names() = if (devices.isEmpty()) null else "Listo: " + devices.values.joinToString { it.name }
@@ -131,6 +155,8 @@ class Intiface(
         return b.toString()
     }
 
+    private companion object { const val AREA = "Aparato" }
+
     private fun num(p: Int) = String.format(Locale.US, "%.2f", p.coerceIn(0, 100) / 100.0)
     private fun send(type: String, body: String = "") =
         frame(1, "[{\"$type\":{\"Id\":${ids.getAndIncrement()}${if (body.isEmpty()) "" else ",$body"}}}]".toByteArray())
@@ -143,6 +169,9 @@ class Intiface(
         if (d.size < 126) f.write(128 or d.size) else { f.write(128 or 126); f.write(d.size shr 8); f.write(d.size and 255) }
         f.write(mask)
         for (i in d.indices) f.write(d[i].toInt() xor mask[i and 3].toInt())
-        try { o.write(f.toByteArray()); o.flush() } catch (e: Exception) { runCatching { socket?.close() } }
+        try { o.write(f.toByteArray()); o.flush() } catch (e: Exception) {
+            if (AppLog.every("send-fail", 5000)) AppLog.error(AREA, "No se pudo enviar la orden a Intiface (${e.message ?: e.javaClass.simpleName}).")
+            runCatching { socket?.close() }
+        }
     }
 }
