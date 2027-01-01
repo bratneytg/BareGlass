@@ -40,6 +40,7 @@ import com.bareglass.app.haptics.MeteredRenderersFactory
 
 /** Visor: reproduce un archivo del móvil o un enlace de internet en VR (Cardboard), rojo/cian o 2D. */
 class PlayerActivity : Activity() {
+    private companion object { const val CAM_REQUEST = 92 }
 
     private lateinit var glView: GLSurfaceView
     private lateinit var renderer: StereoRenderer
@@ -73,11 +74,22 @@ class PlayerActivity : Activity() {
     private var live = false
     private var seeking = false
     private var overlayVisible = true
-    private val modeNames = arrayOf("VR · Cardboard", "Rojo / cian", "2D")
+    private val modeNames = arrayOf("VR · Cardboard", "Rojo / cian", "2D", "Passthrough AR")
     private val lensNames = arrayOf("apagada", "suave", "normal", "fuerte")
 
-    private val prefs by lazy { getSharedPreferences("player", MODE_PRIVATE) }
+    /** Tipo de vídeo elegido en Inicio: decide el modo y los ajustes con los que se abre. */
+    private var kind = VideoKind.VR
+    private val ideal get() = ViewProfile.ideal(kind)
+    private val prefs by lazy { ViewProfile.prefs(this, kind) }
     private var tracker: HeadTracker? = null
+
+    // ---- Passthrough AR
+    private val camera by lazy { PassthroughCamera(this) }
+    private var camTexture: android.graphics.SurfaceTexture? = null
+    private var camAsked = false
+    private lateinit var arBox: LinearLayout
+    private val bars = HashMap<String, SeekBar>()
+    private var camSensor = -1
 
     // ---- inmersión (todo opcional; apagado no cambia nada)
     private enum class Ctl { PLAY_PAUSE, PLAY, PAUSE, FWD, BACK, STRONGER, SOFTER, RECENTER }
@@ -119,6 +131,11 @@ class PlayerActivity : Activity() {
             renderer.playing = player.isPlaying
             renderer.posMs = p
             renderer.durMs = if (d > 0) d else 0L
+            // Girar el móvil 180° (de un apaisado al otro) no reinicia la pantalla: la cámara se endereza aquí.
+            if (camSensor >= 0) {
+                val rot = when (windowManager.defaultDisplay.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
+                renderer.camFlip = ((camSensor - rot + 360) % 360) == 180
+            }
             handler.postDelayed(this, 300)
         }
     }
@@ -131,6 +148,7 @@ class PlayerActivity : Activity() {
             return
         }
         uriString = uri.toString()
+        kind = if (intent.hasExtra("kind")) VideoKind.of(intent.getIntExtra("kind", VideoKind.VR.ordinal)) else VideoKind.VR
         name = intent.getStringExtra("name") ?: displayName(uri)
         live = intent.getBooleanExtra("live", false)
         if (!live) Library.touch(this, uriString, name)
@@ -146,13 +164,10 @@ class PlayerActivity : Activity() {
             onSurfaceReady = { s: Surface -> runOnUiThread { if (!isFinishing) player.setVideoSurface(s) } },
             requestRender = { glView.requestRender() }
         )
-        renderer.viewMode = prefs.getInt("mode", StereoRenderer.MODE_VR)
-        renderer.swapEyes = prefs.getBoolean("swap", false)
-        renderer.separation = prefs.getFloat("sep2", -0.08f)
-        renderer.zoom = prefs.getFloat("zoom", 1f)
-        renderer.lensLevel = prefs.getInt("lens", 2)
-        renderer.curved = prefs.getBoolean("curve", true)
-        renderer.heightScale = prefs.getFloat("hscale", 1.35f)
+        // El tipo de vídeo fija el modo; el resto sale del perfil de ese tipo (sus ideales + lo que hayas ajustado).
+        renderer.viewMode = ideal.mode
+        loadProfile()
+        renderer.onCameraTexture = { st -> runOnUiThread { camTexture = st; updateCamera() } }
         val ht = HeadTracker(this)
         tracker = ht
         renderer.headTracker = if (ht.available) ht else null
@@ -161,7 +176,8 @@ class PlayerActivity : Activity() {
         if (live) {
             // Enlace de internet: el usuario elige el formato (2D por defecto: se muestra igual en los dos ojos).
             layoutPref = Layout.values()[intent.getIntExtra("layout", Layout.MONO.ordinal).coerceIn(0, Layout.values().size - 1)]
-            if (intent.getBooleanExtra("vr", false)) renderer.viewMode = StereoRenderer.MODE_VR
+        } else if (intent.hasExtra("layout")) {
+            layoutPref = Layout.values()[intent.getIntExtra("layout", Layout.AUTO.ordinal).coerceIn(0, Layout.values().size - 1)]
         }
 
         source = VideoSource(uri, live && intent.getBooleanExtra("hls", false), intent.getStringExtra("referer"), name)
@@ -227,9 +243,10 @@ class PlayerActivity : Activity() {
         player.prepare()
         player.playWhenReady = true
 
-        if (renderer.viewMode == StereoRenderer.MODE_VR && !ht.available) {
+        if (StereoRenderer.stereo(renderer.viewMode) && !ht.available) {
             Toast.makeText(this, "Tu móvil no tiene giroscopio: el modo VR no podrá seguir tu cabeza.", Toast.LENGTH_LONG).show()
         }
+        AppLog.info("Vídeo", "Abierto como «${kind.label}» con sus ajustes (modo ${modeNames[renderer.viewMode]}).")
     }
 
     private fun errorHint(e: PlaybackException): String = when (e.errorCode) {
@@ -340,7 +357,7 @@ class PlayerActivity : Activity() {
             override fun onDown(e: MotionEvent): Boolean = true
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (renderer.viewMode == StereoRenderer.MODE_VR) togglePlay() else showOverlay(!overlayVisible)
+                if (StereoRenderer.stereo(renderer.viewMode)) togglePlay() else showOverlay(!overlayVisible)
                 return true
             }
 
@@ -349,7 +366,7 @@ class PlayerActivity : Activity() {
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                if (renderer.viewMode == StereoRenderer.MODE_VR) return true
+                if (StereoRenderer.stereo(renderer.viewMode)) return true
                 val back = e.x < glView.width / 2f
                 player.seekTo(maxOf(0L, player.currentPosition + (if (back) -10_000L else 10_000L)))
                 return true
@@ -437,9 +454,9 @@ class PlayerActivity : Activity() {
         sp.setPadding(Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14))
         val gap = Ui.dp(this, 8)
 
+        // Cambiar de modo aquí vale para este vídeo; la próxima vez se abre con el modo de su tipo.
         btnMode = Ui.button(this, "", false) {
-            renderer.viewMode = (renderer.viewMode + 1) % 3
-            prefs.edit().putInt("mode", renderer.viewMode).apply()
+            renderer.viewMode = (renderer.viewMode + 1) % modeNames.size
             applyMode()
         }
         btnFormat = Ui.button(this, "", false) {
@@ -479,6 +496,7 @@ class PlayerActivity : Activity() {
         sepBar.progress = ((renderer.separation / 0.0025f) + 100f).toInt().coerceIn(0, 200)
         sepBar.progressTintList = android.content.res.ColorStateList.valueOf(Ui.ACC)
         sepBar.thumbTintList = android.content.res.ColorStateList.valueOf(Ui.ACC)
+        bars["sep"] = sepBar
         sepBar.setOnSeekBarChangeListener(simpleSeek { p ->
             renderer.separation = (p - 100) * 0.0025f
             prefs.edit().putFloat("sep2", renderer.separation).apply()
@@ -494,6 +512,7 @@ class PlayerActivity : Activity() {
         zoomBar.progress = ((renderer.zoom - 0.5f) * 100f).toInt().coerceIn(0, 200)
         zoomBar.progressTintList = android.content.res.ColorStateList.valueOf(Ui.ACC)
         zoomBar.thumbTintList = android.content.res.ColorStateList.valueOf(Ui.ACC)
+        bars["zoom"] = zoomBar
         zoomBar.setOnSeekBarChangeListener(simpleSeek { p ->
             renderer.zoom = 0.5f + p / 100f
             prefs.edit().putFloat("zoom", renderer.zoom).apply()
@@ -509,6 +528,7 @@ class PlayerActivity : Activity() {
         heightBar.progress = ((renderer.heightScale - 1f) * 100f).toInt().coerceIn(0, 120)
         heightBar.progressTintList = android.content.res.ColorStateList.valueOf(Ui.ACC)
         heightBar.thumbTintList = android.content.res.ColorStateList.valueOf(Ui.ACC)
+        bars["height"] = heightBar
         heightBar.setOnSeekBarChangeListener(simpleSeek { p ->
             renderer.heightScale = 1f + p / 100f
             prefs.edit().putFloat("hscale", renderer.heightScale).apply()
@@ -517,11 +537,23 @@ class PlayerActivity : Activity() {
         })
         sp.addView(heightBar, Ui.lp(-1, -2, bottom = gap))
 
+        // Solo en Passthrough AR: cómo se mezcla la pantalla con tu habitación.
+        arBox = LinearLayout(this)
+        arBox.orientation = LinearLayout.VERTICAL
+        arBox.addView(Ui.text(this, "🪟 Passthrough AR", 14f, Ui.GOLD, true), Ui.lp(-1, -2, top = gap, bottom = Ui.dp(this, 4)))
+        arSlider("opacity", "Opacidad de la pantalla", 20, 100, { renderer.screenOpacity }, { renderer.screenOpacity = it }, "%")
+        arSlider("world", "Tamaño de la habitación (100 % = escala real)", 60, 160, { renderer.worldScale }, { renderer.worldScale = it }, "%")
+        arSlider("gain", "Brillo de la cámara", 50, 160, { renderer.camGain }, { renderer.camGain = it }, "%")
+        arBox.addView(Ui.text(this, "Si tu habitación se ve más grande o más pequeña de lo que es, ajusta el tamaño hasta que tu mano parezca de su tamaño real.", 12f, Ui.MUT), Ui.lp(-1, -2, bottom = gap))
+        sp.addView(arBox, Ui.lp(-1, -2))
+
+        sp.addView(Ui.button(this, "↺ Ajustes ideales para «${kind.label}»", false) { resetProfile() }, Ui.lp(-1, -2, top = gap, bottom = gap))
+
         haptics.buildSettings(sp)
-        refreshImmersion = ImmersionUi.build(this, sp, extras = false) { haptics.intensityChanged() }
 
         val hint = Ui.text(
             this,
+            "Los ajustes que cambies aquí se guardan para los vídeos «${kind.label}». Mando, gestos, voz y sala oscura están en Inicio → ⚙ Ajustes generales.\n" +
             "En modo VR baja la vista (mirando hacia abajo, hacia donde sea) y aparece el botón «Menú»; mantén la mirada fija para abrirlo. " +
                 "Con el menú abierto verás un punto para apuntar; lo mismo para cada control (se rellena una barrita). Se cierra solo a los 5 s o con ✕. " +
                 "Tocar la pantalla (o el botón del visor) pausa o reanuda. Mantén pulsado para ver este menú.",
@@ -570,7 +602,8 @@ class PlayerActivity : Activity() {
 
     @Suppress("DEPRECATION")
     private fun applyMode() {
-        val vr = renderer.viewMode == StereoRenderer.MODE_VR
+        val vr = StereoRenderer.stereo(renderer.viewMode)
+        if (::arBox.isInitialized) arBox.visibility = if (renderer.viewMode == StereoRenderer.MODE_AR) View.VISIBLE else View.GONE
         if (::logView.isInitialized) logView.split = vr
         requestedOrientation = if (vr)
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
@@ -586,10 +619,11 @@ class PlayerActivity : Activity() {
         glView.requestRender()
         showOverlay(!vr)
         applyImmersion()
+        updateCamera()
     }
 
     private fun refreshTexts() {
-        btnMode.text = "Modo: " + modeNames[renderer.viewMode.coerceIn(0, 2)]
+        btnMode.text = "Modo: " + modeNames[renderer.viewMode.coerceIn(0, modeNames.size - 1)]
         val eff = effectiveLayout()
         btnFormat.text = if (layoutPref == Layout.AUTO) "Formato: Auto (" + eff.label + ")" else "Formato: " + layoutPref.label
         btnSwap.text = "Intercambiar ojos: " + (if (renderer.swapEyes) "sí" else "no")
@@ -633,12 +667,89 @@ class PlayerActivity : Activity() {
         if (resultCode == RESULT_OK) data?.data?.let { haptics.onFile(requestCode, it) }
     }
 
+    // ------------------------------------------------------------------ perfil y Passthrough AR
+
+    /** Pone en la pantalla los ajustes del perfil de este tipo de vídeo (o sus ideales si no has tocado nada). */
+    private fun loadProfile() {
+        val i = ideal
+        renderer.swapEyes = prefs.getBoolean("swap", false)
+        renderer.separation = prefs.getFloat("sep2", i.separation)
+        renderer.zoom = prefs.getFloat("zoom", i.zoom)
+        renderer.lensLevel = prefs.getInt("lens", i.lens)
+        renderer.curved = prefs.getBoolean("curve", i.curved)
+        renderer.heightScale = prefs.getFloat("hscale", i.heightScale)
+        renderer.screenOpacity = prefs.getFloat("opacity", i.opacity)
+        renderer.worldScale = prefs.getFloat("world", i.worldScale)
+        renderer.camGain = prefs.getFloat("gain", i.camGain)
+        layoutPref = Layout.values()[prefs.getInt("layout", 0).coerceIn(0, Layout.values().size - 1)]
+    }
+
+    private fun resetProfile() {
+        val keepLayout = layoutPref
+        ViewProfile.reset(this, kind)
+        loadProfile()
+        layoutPref = keepLayout
+        renderer.viewMode = ideal.mode
+        bars["sep"]?.progress = ((renderer.separation / 0.0025f) + 100f).toInt().coerceIn(0, 200)
+        bars["zoom"]?.progress = ((renderer.zoom - 0.5f) * 100f).toInt().coerceIn(0, 200)
+        bars["height"]?.progress = ((renderer.heightScale - 1f) * 100f).toInt().coerceIn(0, 120)
+        bars["opacity"]?.progress = (renderer.screenOpacity * 100f).toInt() - 20
+        bars["world"]?.progress = (renderer.worldScale * 100f).toInt() - 60
+        bars["gain"]?.progress = (renderer.camGain * 100f).toInt() - 50
+        applyMode()
+        applyLayout()
+        Toast.makeText(this, "Ajustes ideales para «${kind.label}»", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun arSlider(key: String, title: String, min: Int, max: Int, get: () -> Float, set: (Float) -> Unit, unit: String) {
+        val lbl = Ui.text(this, "", 13f, Ui.MUT)
+        fun show() { lbl.text = "$title: ${(get() * 100f).toInt()} $unit" }
+        show()
+        arBox.addView(lbl)
+        val bar = SeekBar(this)
+        bar.max = max - min
+        bar.progress = ((get() * 100f).toInt() - min).coerceIn(0, max - min)
+        bar.progressTintList = android.content.res.ColorStateList.valueOf(Ui.ACC)
+        bar.thumbTintList = android.content.res.ColorStateList.valueOf(Ui.ACC)
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(sb: SeekBar?, p: Int, user: Boolean) {
+                set((p + min) / 100f); show()
+                if (user) prefs.edit().putFloat(key, get()).apply()
+            }
+            override fun onStartTrackingTouch(sb: SeekBar?) {}
+            override fun onStopTrackingTouch(sb: SeekBar?) {}
+        })
+        bars[key] = bar
+        arBox.addView(bar, Ui.lp(-1, -2, bottom = Ui.dp(this, 8)))
+    }
+
+    /** Enciende la cámara solo en Passthrough AR con la pantalla delante; si no, la apaga. */
+    private fun updateCamera() {
+        if (!::renderer.isInitialized) return
+        val want = resumed && renderer.viewMode == StereoRenderer.MODE_AR
+        val st = camTexture
+        if (!want || st == null) { if (camera.open || !want) camera.stop(); return }
+        if (checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            if (!camAsked) { camAsked = true; requestPermissions(arrayOf(android.Manifest.permission.CAMERA), CAM_REQUEST) }
+            return
+        }
+        if (renderer.headTracker == null) AppLog.warn("AR", "Sin giroscopio la pantalla no se queda quieta en la habitación.")
+        camera.start(st, onInfo = { info ->
+            val rot = when (windowManager.defaultDisplay.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
+            renderer.camTanX = info.tanX; renderer.camTanY = info.tanY
+            camSensor = info.sensorOrientation
+            renderer.camFlip = ((info.sensorOrientation - rot + 360) % 360) == 180
+            AppLog.ok("AR", "Cámara lista: ${info.size.width}×${info.size.height} a ${info.fps} fps, campo de visión ${Math.toDegrees(2 * Math.atan(info.tanX.toDouble())).toInt()}°" +
+                (if (info.zoom < 1f) " (gran angular ${"%.1f".format(info.zoom)}×)." else "."))
+        }, onError = { msg -> runOnUiThread { AppLog.error("AR", msg); Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } })
+    }
+
     // ------------------------------------------------------------------ inmersión
 
     /** Enciende o apaga cada opción de inmersión según los ajustes, el modo y si la pantalla está delante. */
     private fun applyImmersion() {
         if (!::glView.isInitialized) return
-        val vr = renderer.viewMode == StereoRenderer.MODE_VR && renderer.headTracker != null
+        val vr = StereoRenderer.stereo(renderer.viewMode) && renderer.headTracker != null
         renderer.room = Immersion.room
         val wantGestures = resumed && Immersion.headGestures && vr
         tracker?.onSample = if (wantGestures) gestureSink else null
@@ -650,7 +761,7 @@ class PlayerActivity : Activity() {
     }
 
     private fun updateSpatial() {
-        val want = resumed && Immersion.spatial && renderer.viewMode == StereoRenderer.MODE_VR && renderer.headTracker != null
+        val want = resumed && Immersion.spatial && StereoRenderer.stereo(renderer.viewMode) && renderer.headTracker != null
         if (want == spatialOn) return
         if (want) {
             if (!spatial.supported) { AppLog.warn("Sonido", "El sonido que gira con la cabeza necesita Android 9 o más."); return }
@@ -743,7 +854,15 @@ class PlayerActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        if (requestCode == ImmersionUi.MIC_REQUEST) { ImmersionUi.onMicResult(this, grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED); return }
+        if (requestCode == CAM_REQUEST) {
+            if (grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED) updateCamera()
+            else {
+                Toast.makeText(this, "Sin permiso de la cámara no hay Passthrough AR: se ve en VR.", Toast.LENGTH_LONG).show()
+                renderer.viewMode = StereoRenderer.MODE_VR
+                applyMode()
+            }
+            return
+        }
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
     }
 
@@ -752,17 +871,18 @@ class PlayerActivity : Activity() {
     override fun onResume() {
         super.onResume()
         if (!::glView.isInitialized) return
+        resumed = true
         glView.onResume()
         hideSystemUi()
-        if (renderer.viewMode == StereoRenderer.MODE_VR && renderer.headTracker != null) {
+        if (StereoRenderer.stereo(renderer.viewMode) && renderer.headTracker != null) {
             renderer.recenterRequested = true
             tracker?.start()
         }
         handler.post(ticker)
         haptics.onResume()
-        resumed = true
         Immersion.listen(onImmersion)
         applyImmersion()
+        updateCamera()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -777,6 +897,7 @@ class PlayerActivity : Activity() {
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(autoHide)
         tracker?.stop()
+        updateCamera()
         if (::player.isInitialized) {
             Library.setPosition(this, uriString, player.currentPosition)
             // Con la vibración en marcha el video puede seguir (solo sonido) con la pantalla apagada o en otra app.
@@ -787,6 +908,7 @@ class PlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        camera.stop()
         session?.release(); session = null
         spatial.release()
         if (::player.isInitialized) {

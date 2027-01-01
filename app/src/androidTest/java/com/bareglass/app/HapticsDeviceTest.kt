@@ -162,10 +162,12 @@ class HapticsDeviceTest {
         assertTrue(j.error!!.contains("servidor"))
     }
 
-    private fun open(): Activity {
+    private fun open(kind: VideoKind? = null): Activity {
         val mon = inst.addMonitor(PlayerActivity::class.java.name, null, false)
-        app.startActivity(Intent(app, PlayerActivity::class.java).setData(Uri.parse(web.base + "/hls/master.m3u8")).putExtra("live", true)
-            .putExtra("hls", true).putExtra("referer", web.base + "/pagina").putExtra("name", "clip").putExtra("layout", Layout.MONO.ordinal).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val i = Intent(app, PlayerActivity::class.java).setData(Uri.parse(web.base + "/hls/master.m3u8")).putExtra("live", true)
+            .putExtra("hls", true).putExtra("referer", web.base + "/pagina").putExtra("name", "clip").putExtra("layout", Layout.MONO.ordinal).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (kind != null) i.putExtra("kind", kind.ordinal)
+        app.startActivity(i)
         return inst.waitForMonitorWithTimeout(mon, 15_000)!!
     }
 
@@ -296,5 +298,53 @@ class HapticsDeviceTest {
         val log = AppLog.plain()
         assertTrue("registro: " + log.takeLast(1500), log.contains("Vibración lista para «clip»") && log.contains("Vibración lista para «clip hls»"))
         assertTrue("guardado", ScriptStore.count(app) >= 2)
+    }
+
+    @Test fun passthroughArAbreConSusAjustesYLaCamara() {
+        inst.uiAutomation.grantRuntimePermission(app.packageName, android.Manifest.permission.CAMERA)
+        ui { ViewProfile.reset(app, VideoKind.AR) }
+        val a = open(VideoKind.AR)
+        val player = field(a, "player") as androidx.media3.exoplayer.ExoPlayer
+        until("reproduciendo", 30) { player.isPlaying }
+        val r = field(a, "renderer") as StereoRenderer
+        assertEquals(StereoRenderer.MODE_AR, r.viewMode)
+        assertFalse("pantalla plana en AR", r.curved)
+        assertEquals(0.62f, r.zoom, 0.001f)
+        val hasCam = PassthroughCamera(app).hasBackCamera()
+        if (hasCam) {
+            until("fotogramas de la cámara", 20) { r.camFrames > 3 }
+            assertTrue("registro: " + AppLog.plain().takeLast(800), AppLog.plain().contains("Cámara lista"))
+        }
+        // Salir de la app apaga la cámara.
+        ui { a.finish() }
+        Thread.sleep(1500)
+        val cam = (field(a, "camera\$delegate") as Lazy<*>).value as PassthroughCamera
+        assertFalse("cámara cerrada al salir", cam.open)
+    }
+
+    @Test fun videosNormalesSeAbrenEn2D() {
+        ui { ViewProfile.reset(app, VideoKind.NORMAL) }
+        val a = open(VideoKind.NORMAL)
+        val r = field(a, "renderer") as StereoRenderer
+        val player = field(a, "player") as androidx.media3.exoplayer.ExoPlayer
+        until("reproduciendo", 30) { player.isPlaying }
+        assertEquals(StereoRenderer.MODE_2D, r.viewMode)
+        assertEquals(0, r.lensLevel)
+        ui { a.finish() }
+    }
+
+    @Test fun ajustesDeUnTipoNoCambianLosDeOtro() {
+        ui {
+            ViewProfile.reset(app, VideoKind.VR); ViewProfile.reset(app, VideoKind.AR)
+            ViewProfile.prefs(app, VideoKind.VR).edit().putFloat("zoom", 1.7f).commit()
+        }
+        val a = open(VideoKind.AR)
+        val r = field(a, "renderer") as StereoRenderer
+        assertEquals(0.62f, r.zoom, 0.001f)
+        ui { a.finish() }
+        Thread.sleep(1000)
+        val b = open(VideoKind.VR)
+        assertEquals(1.7f, (field(b, "renderer") as StereoRenderer).zoom, 0.001f)
+        ui { b.finish(); ViewProfile.reset(app, VideoKind.VR) }
     }
 }
