@@ -7,6 +7,7 @@ import android.os.Looper
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -33,11 +34,33 @@ object AppLog {
     private val lastAt = HashMap<String, Long>()
     private val listeners = LinkedHashSet<() -> Unit>()
     private var prefs: SharedPreferences? = null
+    private var dir: File? = null
+    private val disk by lazy { java.util.concurrent.Executors.newSingleThreadExecutor() }
+    private val stamp = SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US)
     private val main: Handler? by lazy { runCatching { Handler(Looper.getMainLooper()) }.getOrNull() }
     @Volatile private var pending = false
     private val clock = SimpleDateFormat("HH:mm:ss", Locale.US)
 
-    fun init(ctx: Context) { if (prefs == null) prefs = ctx.applicationContext.getSharedPreferences("log", Context.MODE_PRIVATE) }
+    fun init(ctx: Context) {
+        if (prefs == null) prefs = ctx.applicationContext.getSharedPreferences("log", Context.MODE_PRIVATE)
+        if (dir == null) dir = ctx.applicationContext.filesDir
+    }
+
+    /**
+     * Copia en disco (zona privada de la app, máx. ~2 MB en dos archivos) para poder revisar qué pasó
+     * después, p. ej. con «adb shell run-as com.bareglass.app cat files/registro.txt».
+     */
+    private fun toDisk(e: Entry) {
+        val d = dir ?: return
+        val line = synchronized(stamp) { stamp.format(Date(e.at)) } + " " + e.level.mark + " " + e.area + ": " + e.text + "\n"
+        disk.execute {
+            try {
+                val f = File(d, "registro.txt")
+                if (f.length() > 1_000_000) f.renameTo(File(d, "registro.1.txt"))
+                f.appendText(line)
+            } catch (_: Exception) { }
+        }
+    }
 
     /** Mostrar el registro en pantalla (visor y ajustes de vibración). */
     var shown: Boolean
@@ -63,11 +86,13 @@ object AppLog {
     }
 
     fun add(level: Level, area: String, text: String) {
+        val e = Entry(System.currentTimeMillis(), level, area, text)
         synchronized(this) {
-            buf.addLast(Entry(System.currentTimeMillis(), level, area, text))
+            buf.addLast(e)
             while (buf.size > MAX) buf.removeFirst()
         }
         try { android.util.Log.println(level.priority, "BareGlass", "[$area] $text") } catch (_: Throwable) { }
+        toDisk(e)
         schedule()
     }
 
