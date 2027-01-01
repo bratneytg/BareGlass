@@ -116,6 +116,7 @@ uniform float uPointer;
 uniform float uShift;
 uniform float uRoom;
 uniform vec2 uHalfH;
+#ifdef PASSTHROUGH
 uniform float uPass;
 uniform samplerExternalOES uCam;
 uniform mat4 uCamMat;
@@ -125,6 +126,7 @@ uniform float uOpacity;
 uniform float uCamGain;
 uniform float uKey;
 uniform vec3 uKeyP;
+#endif
 
 
 vec3 video(vec2 p) {
@@ -135,6 +137,7 @@ vec3 video(vec2 p) {
   return texture2D(uTex, t).rgb;
 }
 
+#ifdef PASSTHROUGH
 vec3 ycc(vec3 c) {
   float y = dot(c, vec3(0.299, 0.587, 0.114));
   return vec3(y, (c.b - y) * 0.565, (c.r - y) * 0.713);
@@ -157,6 +160,7 @@ vec3 keyColor() {
   w = exp(-dot(s6 - m, s6 - m) * 40.0); acc += s6 * w; wt += w;
   return acc / max(wt, 0.0001);
 }
+#endif
 
 void main() {
   vec2 q = vPos;
@@ -164,6 +168,7 @@ void main() {
   vec2 d = q * (1.0 + uK.x * r2 + uK.y * r2 * r2);
   vec3 ray = uRot * vec3(d * uTan, -1.0);
   vec3 col = vec3(0.015, 0.015, 0.03);
+#ifdef PASSTHROUGH
   if (uPass > 0.5) {
     // Passthrough: la cámara va pegada a la cabeza, así que se proyecta con la dirección de la vista (sin girar).
     vec2 c = (d * uTan) / uCamTan;
@@ -176,6 +181,7 @@ void main() {
       col = vec3(0.0);
     }
   }
+#endif
   {
     vec2 p = vec2(2.0);
     float yy = 0.0;
@@ -194,6 +200,7 @@ void main() {
     }
     if (abs(p.x) <= 1.0 && abs(p.y) <= 1.0) {
       vec3 v = video(vec2(p.x + uShift, p.y));
+#ifdef PASSTHROUGH
       float a = uOpacity;
       if (uKey > 0.5) {
         // Fondo del vídeo (croma verde o gris liso) → se ve la cámara. uKeyP: tolerancia, suavizado, quitar reflejo.
@@ -214,7 +221,10 @@ void main() {
         a *= m;
       }
       col = mix(col, v, a);
-    } else if (uRoom > 0.5 && uPass < 0.5) {
+#else
+      col = v;
+#endif
+    } else if (uRoom > 0.5) {
       // Sala de cine a oscuras: la pantalla ilumina lo que la rodea, el suelo y se refleja en él.
       vec3 room = vec3(0.006, 0.005, 0.008);
       vec3 light = (video(vec2(-0.6, -0.3)) + video(vec2(0.0, 0.1)) + video(vec2(0.6, -0.3))) / 3.0;
@@ -418,7 +428,24 @@ void main() {
         uMode = GLES20.glGetUniformLocation(program, "uMode")
         uTex = GLES20.glGetUniformLocation(program, "uTex")
 
+        // Dos versiones de la escena: VR (ligera) y AR (con la cámara y el recorte del fondo).
         sceneProgram = buildProgram(FS_SCENE)
+        arProgram = buildProgram(FS_SCENE.replaceFirst("precision highp float;", "#define PASSTHROUGH 1\nprecision highp float;"))
+        vrProgram = sceneProgram
+        boundScene = -1
+        bindScene(vrProgram)
+        initPanelAndVideo()
+    }
+
+    private var vrProgram = 0
+    private var arProgram = 0
+    private var boundScene = -1
+
+    /** Lee las posiciones de los parámetros del programa de escena que se va a usar (solo al cambiar de modo). */
+    private fun bindScene(prog: Int) {
+        if (prog == boundScene) return
+        boundScene = prog
+        sceneProgram = prog
         sAPos = GLES20.glGetAttribLocation(sceneProgram, "aPos")
         sTex = GLES20.glGetUniformLocation(sceneProgram, "uTex")
         sPanel = GLES20.glGetUniformLocation(sceneProgram, "uPanel")
@@ -447,6 +474,9 @@ void main() {
         sKeyP = GLES20.glGetUniformLocation(sceneProgram, "uKeyP")
         sOpacity = GLES20.glGetUniformLocation(sceneProgram, "uOpacity")
         sCamGain = GLES20.glGetUniformLocation(sceneProgram, "uCamGain")
+    }
+
+    private fun initPanelAndVideo() {
 
         val pt = IntArray(1)
         GLES20.glGenTextures(1, pt, 0)
@@ -597,6 +627,7 @@ void main() {
 
         updateGaze()
 
+        bindScene(if (viewMode == MODE_AR && arProgram != 0) arProgram else vrProgram)
         GLES20.glViewport(0, 0, viewW, viewH)
         GLES20.glUseProgram(sceneProgram)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
