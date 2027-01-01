@@ -31,6 +31,17 @@ class StereoRenderer(
         const val MODE_AR = 3
         fun stereo(mode: Int) = mode == MODE_VR || mode == MODE_AR
 
+        /**
+         * Paso de la vista (x derecha, y arriba de la pantalla apaisada) a la textura de la cámara, que llega
+         * derecha para el móvil en vertical. [deg] = giro de la pantalla. Devuelve (a, b, c, d): n = (a·x + b·y, c·x + d·y).
+         */
+        fun camRotation(deg: Int): FloatArray = when (((deg % 360) + 360) % 360) {
+            90 -> floatArrayOf(0f, 1f, -1f, 0f)
+            180 -> floatArrayOf(-1f, 0f, 0f, -1f)
+            270 -> floatArrayOf(0f, -1f, 1f, 0f)
+            else -> floatArrayOf(1f, 0f, 0f, 1f)
+        }
+
         private const val VS = """
 attribute vec2 aPos;
 varying vec2 vPos;
@@ -109,8 +120,12 @@ uniform float uPass;
 uniform samplerExternalOES uCam;
 uniform mat4 uCamMat;
 uniform vec2 uCamTan;
+uniform vec4 uCamRot;
 uniform float uOpacity;
 uniform float uCamGain;
+uniform float uKey;
+uniform vec3 uKeyP;
+
 
 vec3 video(vec2 p) {
   vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
@@ -118,6 +133,29 @@ vec3 video(vec2 p) {
   vec2 vu = uRect.xy + uv * uRect.zw;
   vec2 t = (uTexMat * vec4(vu.x, 1.0 - vu.y, 0.0, 1.0)).xy;
   return texture2D(uTex, t).rgb;
+}
+
+vec3 ycc(vec3 c) {
+  float y = dot(c, vec3(0.299, 0.587, 0.114));
+  return vec3(y, (c.b - y) * 0.565, (c.r - y) * 0.713);
+}
+
+// Color del fondo: media robusta de puntos del borde (arriba y laterales), donde suele estar el croma.
+// Todos los píxeles leen los mismos puntos, así que sale casi gratis.
+vec3 keyColor() {
+  vec3 s0 = video(vec2(-0.93, 0.93)); vec3 s1 = video(vec2(0.93, 0.93)); vec3 s2 = video(vec2(0.0, 0.95));
+  vec3 s3 = video(vec2(-0.95, 0.35)); vec3 s4 = video(vec2(0.95, 0.35)); vec3 s5 = video(vec2(-0.95, -0.35));
+  vec3 s6 = video(vec2(0.95, -0.35));
+  vec3 m = (s0 + s1 + s2 + s3 + s4 + s5 + s6) / 7.0;
+  vec3 acc = vec3(0.0); float wt = 0.0; float w;
+  w = exp(-dot(s0 - m, s0 - m) * 40.0); acc += s0 * w; wt += w;
+  w = exp(-dot(s1 - m, s1 - m) * 40.0); acc += s1 * w; wt += w;
+  w = exp(-dot(s2 - m, s2 - m) * 40.0); acc += s2 * w; wt += w;
+  w = exp(-dot(s3 - m, s3 - m) * 40.0); acc += s3 * w; wt += w;
+  w = exp(-dot(s4 - m, s4 - m) * 40.0); acc += s4 * w; wt += w;
+  w = exp(-dot(s5 - m, s5 - m) * 40.0); acc += s5 * w; wt += w;
+  w = exp(-dot(s6 - m, s6 - m) * 40.0); acc += s6 * w; wt += w;
+  return acc / max(wt, 0.0001);
 }
 
 void main() {
@@ -130,7 +168,9 @@ void main() {
     // Passthrough: la cámara va pegada a la cabeza, así que se proyecta con la dirección de la vista (sin girar).
     vec2 c = (d * uTan) / uCamTan;
     if (abs(c.x) <= 1.0 && abs(c.y) <= 1.0) {
-      vec2 cuv = c * 0.5 + 0.5;
+      // La textura de la cámara llega derecha para el móvil en vertical: se gira según cómo esté puesto.
+      vec2 n = vec2(uCamRot.x * c.x + uCamRot.y * c.y, uCamRot.z * c.x + uCamRot.w * c.y);
+      vec2 cuv = n * 0.5 + 0.5;
       col = texture2D(uCam, (uCamMat * vec4(cuv, 0.0, 1.0)).xy).rgb * uCamGain;
     } else {
       col = vec3(0.0);
@@ -153,7 +193,27 @@ void main() {
       front = true;
     }
     if (abs(p.x) <= 1.0 && abs(p.y) <= 1.0) {
-      col = mix(col, video(vec2(p.x + uShift, p.y)), uOpacity);
+      vec3 v = video(vec2(p.x + uShift, p.y));
+      float a = uOpacity;
+      if (uKey > 0.5) {
+        // Fondo del vídeo (croma verde o gris liso) → se ve la cámara. uKeyP: tolerancia, suavizado, quitar reflejo.
+        vec3 k = keyColor();
+        vec3 kc = ycc(k);
+        bool grey = uKey > 2.5 || (uKey < 1.5 && length(kc.yz) < 0.06);
+        vec3 vc = ycc(v);
+        float lumaW = grey ? 1.0 : 0.3;
+        float dist = length(vec3((vc.x - kc.x) * lumaW, vc.y - kc.y, vc.z - kc.z));
+        float tol = grey ? uKeyP.x * 0.6 : uKeyP.x;   // el gris se parece más a la piel: más estricto
+        float m = smoothstep(tol, tol + uKeyP.y, dist);
+        if (!grey) {
+          // quita el reflejo del color del fondo en los bordes de la persona
+          float kmax = max(max(k.r, k.g), k.b);
+          if (k.g >= kmax - 0.001) v.g = mix(v.g, min(v.g, max(v.r, v.b)), uKeyP.z);
+          else if (k.b >= kmax - 0.001) v.b = mix(v.b, min(v.b, max(v.r, v.g)), uKeyP.z);
+        }
+        a *= m;
+      }
+      col = mix(col, v, a);
     } else if (uRoom > 0.5 && uPass < 0.5) {
       // Sala de cine a oscuras: la pantalla ilumina lo que la rodea, el suelo y se refleja en él.
       vec3 room = vec3(0.006, 0.005, 0.008);
@@ -244,7 +304,14 @@ void main() {
     /** Campo de visión de la cámara (tangentes del medio ángulo) y si va girada 180°. */
     @Volatile var camTanX = 0.7f
     @Volatile var camTanY = 0.52f
+    /** Giro de la pantalla (0/90/180/270) y giro extra de 180° elegido a mano. */
+    @Volatile var displayRotation = 90
     @Volatile var camFlip = false
+    /** Quitar el fondo del vídeo en AR: 0 no, 1 automático, 2 verde, 3 gris; tolerancia, suavizado, quitar reflejo. */
+    @Volatile var keyMode = 1
+    @Volatile var keyTol = 0.18f
+    @Volatile var keySoft = 0.08f
+    @Volatile var keySpill = 0.6f
     /** Tamaño del mundo real (1 = escala real), opacidad de la pantalla y brillo de la cámara. */
     @Volatile var worldScale = 1f
     @Volatile var screenOpacity = 1f
@@ -259,6 +326,9 @@ void main() {
     private var sCam = 0
     private var sCamMat = 0
     private var sCamTan = 0
+    private var sCamRot = 0
+    private var sKey = 0
+    private var sKeyP = 0
     private var sOpacity = 0
     private var sCamGain = 0
 
@@ -372,6 +442,9 @@ void main() {
         sCam = GLES20.glGetUniformLocation(sceneProgram, "uCam")
         sCamMat = GLES20.glGetUniformLocation(sceneProgram, "uCamMat")
         sCamTan = GLES20.glGetUniformLocation(sceneProgram, "uCamTan")
+        sCamRot = GLES20.glGetUniformLocation(sceneProgram, "uCamRot")
+        sKey = GLES20.glGetUniformLocation(sceneProgram, "uKey")
+        sKeyP = GLES20.glGetUniformLocation(sceneProgram, "uKeyP")
         sOpacity = GLES20.glGetUniformLocation(sceneProgram, "uOpacity")
         sCamGain = GLES20.glGetUniformLocation(sceneProgram, "uCamGain")
 
@@ -556,8 +629,11 @@ void main() {
         GLES20.glUniform1f(sOpacity, if (ar) screenOpacity.coerceIn(0.2f, 1f) else 1f)
         GLES20.glUniform1f(sCamGain, camGain)
         val ws = worldScale.coerceIn(0.5f, 2f)
-        val flip = if (camFlip) -1f else 1f
-        GLES20.glUniform2f(sCamTan, camTanX / ws * flip, camTanY / ws * flip)   // mundo más grande = la cámara ocupa más
+        GLES20.glUniform2f(sCamTan, camTanX / ws, camTanY / ws)   // mundo más grande = la cámara ocupa más
+        val cr = camRotation(displayRotation + if (camFlip) 180 else 0)
+        GLES20.glUniform4f(sCamRot, cr[0], cr[1], cr[2], cr[3])
+        GLES20.glUniform1f(sKey, if (ar) keyMode.toFloat() else 0f)
+        GLES20.glUniform3f(sKeyP, keyTol, keySoft, keySpill)
         GLES20.glUniformMatrix4fv(sCamMat, 1, false, camMatrix, 0)
         GLES20.glActiveTexture(GLES20.GL_TEXTURE2)
         GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, camTexId)
