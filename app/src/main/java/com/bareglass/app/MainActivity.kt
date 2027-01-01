@@ -36,6 +36,10 @@ class MainActivity : Activity() {
     private lateinit var btnScript: android.widget.Button
     private lateinit var hapticRow: LinearLayout
     private lateinit var hapticText: TextView
+    private lateinit var hapticBar: android.widget.ProgressBar
+    private val hapticTick = object : Runnable {
+        override fun run() { refreshHaptics() }     // refreshHaptics vuelve a programarlo mientras se prepara
+    }
     private val onHaptics: () -> Unit = { refreshHaptics() }
     private lateinit var btnLayout: android.widget.Button
     private var working = false
@@ -102,6 +106,8 @@ class MainActivity : Activity() {
         hapticText = Ui.text(this, "", 13f, Ui.MUT)
         hapticRow.addView(Ui.text(this, "📳  Vibración sincronizada", 16f, Ui.GOLD, true))
         hapticRow.addView(hapticText, Ui.lp(-1, -2, top = Ui.dp(this, 4)))
+        hapticBar = Ui.progress(this)
+        hapticRow.addView(hapticBar, Ui.lp(-1, -2, top = Ui.dp(this, 6)))
         hapticRow.setOnClickListener { startActivity(Intent(this, HapticActivity::class.java)) }
         col.addView(hapticRow, Ui.lp(-1, -2, bottom = Ui.dp(this, 12)))
 
@@ -174,6 +180,7 @@ class MainActivity : Activity() {
 
     override fun onPause() {
         Haptics.unlisten(onHaptics)
+        if (::hapticRow.isInitialized) hapticRow.removeCallbacks(hapticTick)
         super.onPause()
     }
 
@@ -188,6 +195,12 @@ class MainActivity : Activity() {
             j.running -> "Preparando «" + j.source.name + "»: " + HapticService.progress(j)
             else -> "Script listo: «" + j.source.name + "»"
         }
+        val pr = if (on && j != null && j.running) j.progress() else -1
+        hapticBar.visibility = if (pr >= 0) android.view.View.VISIBLE else android.view.View.GONE
+        if (pr >= 0) hapticBar.progress = pr
+        // Mientras se prepara, la barra se mueve sola cada segundo.
+        hapticRow.removeCallbacks(hapticTick)
+        if (j?.running == true) hapticRow.postDelayed(hapticTick, 1000)
     }
 
     /** Analiza el video entero en segundo plano, para tenerlo listo antes de verlo. */

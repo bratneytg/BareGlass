@@ -172,6 +172,29 @@ class HapticsDeviceTest {
         } finally { dev.close() }
     }
 
+    @Test fun alPausarElVideoSeParaElAparatoYQuedaEnElRegistro() {
+        val dev = FakeIntiface()
+        try {
+            ui { AppLog.clear(); Haptics.connect() }
+            until("aparato conectado", 10) { Haptics.ready }
+            val a = open()
+            until("órdenes mientras se ve", 40) { dev.count("LinearCmd") > 8 }
+            val player = a.javaClass.getDeclaredField("player").apply { isAccessible = true }.get(a) as androidx.media3.exoplayer.ExoPlayer
+            val t = System.currentTimeMillis()
+            ui { player.pause() }
+            until("orden de paro al pausar", 5) { dev.count("StopAllDevices", t) > 0 }
+            Thread.sleep(300); val s = System.currentTimeMillis(); Thread.sleep(2500)
+            assertEquals("nada tras pausar", 0, dev.count("LinearCmd", s))
+            val log = AppLog.plain()
+            assertTrue("registro: $log", log.contains("Aparato listo") && log.contains("en pausa") && log.contains("Parado"))
+            // Al reanudar vuelve a moverse.
+            val r = System.currentTimeMillis()
+            ui { player.play() }
+            until("órdenes al reanudar", 15) { dev.count("LinearCmd", r) > 3 }
+            ui { a.finish() }
+        } finally { dev.close() }
+    }
+
     @Test fun sinVibracionElVisorNoAnalizaYSePausaAlSalir() {
         ui { Haptics.enabled = false }
         val a = open()

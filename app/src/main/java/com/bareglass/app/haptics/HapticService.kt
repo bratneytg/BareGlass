@@ -29,7 +29,7 @@ class HapticService : Service() {
         else startForeground(ID, n)
         if (intent?.action == STOP) {
             onStop?.invoke()
-            Haptics.halt(); Haptics.close()
+            Haptics.halt("pulsado «Parar» en la notificación"); Haptics.close()
             finishNow()
             return START_NOT_STICKY
         }
@@ -74,6 +74,9 @@ class HapticService : Service() {
         val stop = PendingIntent.getService(this, 1, Intent(this, HapticService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         val open = packageManager.getLaunchIntentForPackage(packageName)?.let { PendingIntent.getActivity(this, 2, it, PendingIntent.FLAG_IMMUTABLE) }
         // Sin nombre de video ni detalles: puede verse en la pantalla de bloqueo.
+        val j = Haptics.job
+        val pr = if (j != null && j.running) j.progress() else -1
+        if (pr >= 0) b.setProgress(100, pr, false)
         return b.setSmallIcon(R.drawable.ic_wave).setContentTitle("BareGlass").setContentText(t)
             .setVisibility(Notification.VISIBILITY_PRIVATE).setOngoing(true).setOnlyAlertOnce(true).setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "Parar", stop).build()).build()
@@ -97,8 +100,11 @@ class HapticService : Service() {
             }
         }
 
-        fun progress(j: Haptics.Job): String =
-            if (j.durationMs > 0) "${(j.coveredMs.coerceAtLeast(if (j.follow) 0 else j.frontierMs) * 100 / j.durationMs).coerceIn(0, 100)} %"
-            else com.bareglass.app.Ui.fmtTime(j.frontierMs)
+        fun progress(j: Haptics.Job): String {
+            val p = j.progress()
+            val eta = j.etaMs
+            return (if (p >= 0) "$p %" else "va por " + com.bareglass.app.Ui.fmtTime(j.frontierMs)) +
+                (if (eta > 0) " · faltan ~" + com.bareglass.app.Ui.fmtTime(eta) else "")
+        }
     }
 }

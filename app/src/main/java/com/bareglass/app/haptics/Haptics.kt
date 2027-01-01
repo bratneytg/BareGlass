@@ -11,6 +11,7 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.Renderer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import com.bareglass.app.AppLog
 import com.bareglass.app.Layout
 import com.bareglass.app.VideoSource
 import java.util.concurrent.Executors
@@ -41,12 +42,15 @@ enum class Focus(val label: String, val rect: FloatArray) {
  */
 object Haptics {
     private const val LEAD_MS = 180_000L
+    private const val A = "Análisis"
+    private const val S = "Script"
+    private fun t(ms: Long) = AppLog.t(ms)
     private lateinit var app: Context
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
     private val listeners = LinkedHashSet<() -> Unit>()
 
-    fun init(ctx: Context) { if (!::app.isInitialized) app = ctx.applicationContext }
+    fun init(ctx: Context) { if (!::app.isInitialized) app = ctx.applicationContext; AppLog.init(ctx) }
     private val prefs by lazy { app.getSharedPreferences("haptics", Context.MODE_PRIVATE) }
 
     // ---------------------------------------------------------------- ajustes
@@ -99,6 +103,7 @@ object Haptics {
     fun disconnect() {
         val l = link ?: return
         link = null; linkText = "Sin conectar"
+        AppLog.info("Aparato", "Desconectado de Intiface.")
         net.removeCallbacksAndMessages(null)
         net.post { l.close() }
         changed()
@@ -109,11 +114,20 @@ object Haptics {
         net.post { if (link === l) { c.move?.let { l.move(it.pos, it.ms) }; c.level?.let { l.vibrate(it) } } }
     }
 
-    /** Detiene el aparato y olvida lo que estuviera en cola. */
-    fun halt() {
+    /**
+     * Detiene el aparato y olvida lo que estuviera en cola. [hold] lo deja quieto donde está
+     * (los de vaivén a veces acaban el recorrido en curso aunque reciban «parar»).
+     */
+    fun halt(reason: String? = null, hold: Sync.Command? = null) {
         val l = link ?: return
         net.removeCallbacksAndMessages(null)
-        net.post { l.stop() }
+        net.post {
+            if (link !== l) return@post
+            hold?.move?.let { l.move(it.pos, it.ms) }
+            l.vibrate(0)
+            l.stop()
+        }
+        if (reason != null) AppLog.info("Aparato", "Parado: $reason" + (hold?.move?.let { " (quieto en ${it.pos} %)" } ?: "."))
     }
 
     // ---------------------------------------------------------------- análisis
@@ -126,17 +140,22 @@ object Haptics {
         val key = ScriptKeys.of(src.uri.toString(), src.referer)
         val zoneKey = key + "#" + f.name + "#" + when (layout) { Layout.LR_FULL, Layout.LR_HALF -> "lr"; Layout.TB -> "tb"; else -> "m" }
         job?.let {
-            if (it.zoneKey == zoneKey && it.error == null) { it.follow = it.follow && follow; it.resume(durationMs); return it }
+            if (it.zoneKey == zoneKey && it.error == null) { it.follow = it.follow && follow; it.resume(durationMs); AppLog.info(A, "Sigo con el análisis que ya estaba en marcha para «${src.name}»."); return it }
         }
         close()
         val j = Job(src, key, zoneKey, f.zone(layout), follow, durationMs)
+        AppLog.info(A, (if (follow) "Preparo el script mientras ves «" else "Preparo el script entero de «") + src.name + "» · zona: " + f.label +
+            (if (durationMs > 0) " · dura " + t(durationMs) else "") + ".")
         job = j
         j.start()
         changed()
         return j
     }
 
-    fun close() { job?.stop(); job = null; changed() }
+    fun close() {
+        job?.let { if (it.running) AppLog.info(A, "Preparación cancelada en " + t(it.frontierMs) + ".") }
+        job?.stop(); job = null; changed()
+    }
 
     fun import(key: String, json: String?): Boolean {
         if (json != null && Funscript.parse(json).size < 2) return false
@@ -158,6 +177,31 @@ object Haptics {
         var version = 0; private set
         val running: Boolean get() = player != null && !finished && error == null
         @Volatile var frontierMs = 0L; private set
+        /** Velocidad del análisis: segundos de vídeo por segundo real (10 = diez veces más rápido que verlo). */
+        @Volatile var speed = 0f; private set
+        @Volatile private var liveStart = -1L
+        private var speedAt = 0L
+        private var speedFrom = 0L
+        private var lastProgressLog = 0L
+        private var wasHeld = false
+        private var lastScriptLog = 0L
+        private var formatLogged = false
+
+        /** Porcentaje del vídeo ya analizado, o -1 si aún no se sabe cuánto dura. */
+        fun progress(): Int {
+            val d = log.durationMs
+            if (d <= 0) return -1
+            if (finished && log.complete) return 100
+            val ls = liveStart
+            val live = if (running && ls >= 0) (frontierMs - ls).coerceAtLeast(0) else 0
+            return ((coveredMs + live) * 100 / d).toInt().coerceIn(0, 100)
+        }
+
+        /** Tiempo que falta para terminar, o -1 si no se puede calcular. */
+        val etaMs: Long get() {
+            val pr = progress()
+            return if (running && speed > 0.05f && pr in 0..99) ((durationMs * (100 - pr) / 100) / speed).toLong() else -1
+        }
 
         private var log = MotionLog().also { it.durationMs = durationMs }
         private var player: ExoPlayer? = null
@@ -187,13 +231,21 @@ object Haptics {
                     if (stopped) return@post
                     if (imp != null) {
                         imported = true; finished = true; stroke = imp; vibration = Scripter.vibrationOf(imp); version++
+                        AppLog.ok(S, "Uso tu funscript importado (${imp.size} puntos): no hace falta analizar el vídeo.")
                         changed(); return@post
                     }
                     if (old != null && (log.durationMs <= 0 || old.durationMs <= 0 || kotlin.math.abs(old.durationMs - log.durationMs) < 2500)) {
                         if (old.durationMs <= 0) old.durationMs = log.durationMs
                         log = old
+                        val pct = if (log.durationMs > 0) " (" + (log.coveredMs() * 100 / log.durationMs) + " %)" else ""
+                        AppLog.ok(A, "Análisis guardado encontrado: cubre " + t(log.coveredMs()) + pct + ". Se reutiliza sin volver a leer el vídeo.")
+                    } else if (old != null) {
+                        AppLog.warn(A, "Había un análisis guardado, pero la duración no coincide (" + t(old.durationMs) + " frente a " + t(log.durationMs) + "): empiezo de nuevo.")
                     }
-                    if (log.complete && log.coveredMs() > 0) rebuild(force = true) { finished = true }
+                    if (log.complete && log.coveredMs() > 0) {
+                        AppLog.ok(A, "El vídeo ya estaba analizado entero: el script sale al instante.")
+                        rebuild(force = true) { finished = true }
+                    }
                     else { rebuild(force = true); launch(startPoint()) }
                 }
             }
@@ -213,6 +265,8 @@ object Haptics {
 
         private fun launch(at: Long) {
             HapticService.start(app)
+            AppLog.info(A, "Leo el vídeo para analizarlo desde " + t(at) + (if (source.online) " (pido la calidad más baja: menos datos y más rapidez)." else "."))
+            formatLogged = false; speedAt = 0L
             val r = ScoutRenderer(zone, ::onFrame) { seal() }
             val sel = DefaultTrackSelector(app)
             // Para medir movimiento basta la peor calidad: menos datos y más deprisa.
@@ -226,6 +280,15 @@ object Haptics {
                         if (p.isCurrentMediaItemLive) { fail("Las emisiones en directo no se pueden analizar por adelantado."); return }
                         if (p.duration > 0) log.durationMs = p.duration
                         retries = 0
+                        if (!formatLogged) {
+                            formatLogged = true
+                            // El formato elegido (la «pantalla» de análisis no es un renderer de vídeo normal).
+                            p.currentTracks.groups.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                                ?.let { g -> (0 until g.length).firstOrNull { g.isTrackSelected(it) }?.let { g.getTrackFormat(it) } }?.let { f ->
+                                AppLog.info(A, "Leyendo a ${f.width}×${f.height}" + (if (f.bitrate > 0) ", ${f.bitrate / 1000} kbps" else "") +
+                                    (if (f.frameRate > 0) ", ${f.frameRate.toInt()} fps" else "") + (f.sampleMimeType?.let { " · " + it.substringAfter('/') } ?: "") + ".")
+                            }
+                        }
                     }
                     if (state == Player.STATE_ENDED) reachedEnd()
                 }
@@ -245,6 +308,7 @@ object Haptics {
             if (net && retries < 5) {
                 // Los servidores cortan a veces la segunda conexión: se reintenta desde donde iba.
                 retries++
+                AppLog.warn(A, "Error de red al leer el vídeo (" + e.errorCodeName + "). Reintento ${retries}/5 en ${2 * retries} s desde " + t(startPoint()) + ".")
                 main.postDelayed({ if (!stopped && player == null && error == null) launch(startPoint()) }, 2000L * retries)
                 return
             }
@@ -257,7 +321,11 @@ object Haptics {
             })
         }
 
-        private fun fail(s: String) { error = s; releasePlayer(); rebuild(true); changed() }
+        private fun fail(s: String) {
+            error = s; AppLog.error(A, s)
+            if (s.contains("servidor")) AppLog.tip("server-once", A, "Algunos servidores solo dejan una conexión a la vez: el visor y el análisis compiten. Prueba «Preparar la vibración sin verlo» antes de reproducir.")
+            releasePlayer(); rebuild(true); changed()
+        }
 
         /** Hilo del lector. */
         private fun onFrame(y: ByteArray, w: Int, h: Int, ms: Long) {
@@ -267,10 +335,24 @@ object Haptics {
                 val c = log.coveredUntil(ms)
                 if (c > ms + 500) { jumpTo(c); return }
             } else if (log.coveredUntil(ms) > ms + MotionLog.JOIN_MS) { seal(); jumpTo(log.coveredUntil(ms)); return }
-            val an = analyzer ?: MotionAnalyzer(w, h).also { analyzer = it }
+            val an = analyzer ?: MotionAnalyzer(w, h).also { analyzer = it; liveStart = ms }
             an.addFrame(y, ms)
             frontierMs = ms
             val now = System.currentTimeMillis()
+            if (speedAt == 0L) { speedAt = now; speedFrom = ms }
+            else if (now - speedAt >= 2000) {
+                val v = (ms - speedFrom).toFloat() / (now - speedAt)
+                speed = if (speed <= 0f) v else speed * 0.6f + v * 0.4f
+                speedAt = now; speedFrom = ms
+            }
+            if (now - lastProgressLog > 10_000L) {
+                lastProgressLog = now
+                val pr = progress()
+                AppLog.info(A, "Va por " + t(ms) + (if (log.durationMs > 0) " de " + t(log.durationMs) else "") + (if (pr >= 0) " ($pr %)" else "") +
+                    (if (speed > 0f) " · " + String.format(java.util.Locale.US, "%.1f", speed) + "× más rápido que verlo" else "") +
+                    (etaMs.takeIf { it > 0 }?.let { " · faltan ~" + t(it) } ?: "") + " · ${w}×${h} px analizados.")
+                if (follow && speed in 0.01f..1.15f && ms < viewMs + 15_000) AppLog.tip("slow", A, "El análisis apenas va más rápido que el vídeo: el aparato puede quedarse sin script. Usa «Preparar la vibración sin verlo» o una conexión más rápida.")
+            }
             if (now - lastBuild > maxOf(1500L, buildCost * 6)) { lastBuild = now; rebuild(live = copy(an.track)) }
             if (now - lastSave > 60_000L) {
                 if (lastSave > 0) seal()          // el tramo cerrado se une solo con el siguiente
@@ -281,13 +363,18 @@ object Haptics {
 
         private fun copy(t: Track) = Track().also { it.append(t) }
 
-        private fun jumpTo(ms: Long) { jumping = true; main.post { if (!stopped && player != null) seek(ms) } }
+        private fun jumpTo(ms: Long) {
+            if (AppLog.every("jump", 3000)) AppLog.info(A, "Ya estaba analizado hasta " + t(ms) + ": salto ahí.")
+            jumping = true; main.post { if (!stopped && player != null) seek(ms) }
+        }
 
         /** Cierra el tramo en curso y lo guarda. Hilo del lector. */
         private fun seal() {
             val a = analyzer ?: return
-            analyzer = null
-            log.add(a.finish())
+            analyzer = null; liveStart = -1L
+            val tr = a.finish()
+            if (tr.size > 1) AppLog.info(A, "Tramo analizado y guardado: " + t(tr.t[0]) + " – " + t(tr.t[tr.size - 1]) + (if (a.cuts > 0) " (${a.cuts} cambios de plano)." else "."))
+            log.add(tr)
             worker.execute { ScriptStore.save(app, zoneKey, log) }
         }
 
@@ -311,7 +398,11 @@ object Haptics {
                     if (stopped) return@post
                     val again = gap >= 0 && !follow && gap != lastGap
                     lastGap = gap
-                    if (again) launch(gap) else rebuild(force = true) { finished = true }
+                    if (again) { AppLog.info(A, "Llegado al final; relleno el hueco sin analizar desde " + t(gap) + "."); launch(gap) }
+                    else {
+                        AppLog.ok(A, "Lectura terminada: analizado " + t(log.coveredMs()) + (if (log.durationMs > 0) " de " + t(log.durationMs) else "") + ".")
+                        rebuild(force = true) { finished = true }
+                    }
                 }
             }
         }
@@ -337,7 +428,13 @@ object Haptics {
 
         private fun pace() {
             // Si al visor le falta datos, la red es para él; y no se descarga de más si se deja a medias.
-            renderer?.hold = follow && (stalled || frontierMs > viewMs + LEAD_MS)
+            val h = follow && (stalled || frontierMs > viewMs + LEAD_MS)
+            renderer?.hold = h
+            if (h != wasHeld && renderer != null) {
+                wasHeld = h
+                if (h) AppLog.info(A, if (stalled) "Pauso el análisis: el visor se ha quedado sin datos y la red es para él." else "Pauso el análisis: ya va ${LEAD_MS / 60_000} min por delante de lo que ves (ahorra datos).")
+                else AppLog.info(A, "Sigo analizando.")
+            }
         }
 
         /** Vuelve a generar el script con los ajustes actuales. [then] se ejecuta con el script ya cambiado. */
@@ -349,7 +446,26 @@ object Haptics {
                 val s = try { Scripter.build(log.merged(live), options) } catch (e: Exception) { null }
                 buildCost = (System.nanoTime() - t0) / 1_000_000
                 building.set(false)
-                main.post { if (!stopped) { if (s != null) { stroke = s.stroke; vibration = s.vibration; version++ }; then(); changed() } }
+                val cost = buildCost
+                main.post {
+                    if (!stopped) {
+                        if (s != null) { stroke = s.stroke; vibration = s.vibration; version++ }
+                        then()
+                        val now = System.currentTimeMillis()
+                        if (s != null && (force || now - lastScriptLog > 20_000L)) {
+                            lastScriptLog = now
+                            val cov = log.coveredMs()
+                            val mins = cov / 60_000f
+                            AppLog.info(S, "Script: ${s.stroke.size} puntos de vaivén" + (if (mins > 0.05f) " (≈${(s.stroke.size / 2 / mins).toInt()} vaivenes/min)" else "") +
+                                ", ${s.vibration.size} cambios de vibración, sobre " + t(cov) + " analizados · calculado en $cost ms.")
+                            if (s.stroke.isEmpty() && cov > 20_000) {
+                                AppLog.warn(S, "No encuentro movimiento repetido en lo analizado.")
+                                AppLog.tip("empty", S, "Cambia «Zona a seguir» o sube «Sensibilidad a movimientos pequeños»; en videos 3D revisa que el formato elegido sea el correcto.")
+                            }
+                        }
+                        changed()
+                    }
+                }
             }
         }
 
