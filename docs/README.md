@@ -12,5 +12,6 @@ Documentos separados por tema. Léelos en este orden; cada uno explica el tema, 
 | 06 | [Ingresos y escenarios](06-ingresos-y-escenarios.md) | Fuentes de ingreso, números de ejemplo y la regla para saber si la publicidad de pago sale a cuenta. |
 | 07 | [Legal y distribución](07-legal-y-distribucion.md) | Dónde se puede distribuir, protección de datos, contenido de terceros y lista previa al lanzamiento. |
 | 08 | [Vibración sincronizada](08-vibracion-sincronizada.md) | Cómo se crea el script desde el video, conexión con el aparato, segundo plano y límites. |
+| 09 | [Inmersión](09-inmersion.md) | Mando, gestos de cabeza, voz, intensidad en vivo, vibración con el sonido, zona automática, cola al guardar, sala oscura y sonido que gira. Todo opcional. |
 
 > Los precios y políticas cambian con frecuencia: las cifras son orientativas y llevan la fecha de consulta (noviembre de 2026). No es asesoría legal ni fiscal.

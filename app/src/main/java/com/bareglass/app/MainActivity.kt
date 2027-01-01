@@ -27,6 +27,11 @@ class MainActivity : Activity() {
     )
     private var layoutIdx = 0
 
+    companion object {
+        /** Formatos de Inicio, en el mismo orden que el botón «Formato». */
+        val LAYOUTS = arrayOf(Layout.MONO, Layout.LR_FULL, Layout.TB, Layout.LR_HALF)
+    }
+
     private lateinit var urlField: EditText
     private lateinit var status: TextView
     private lateinit var linksBox: LinearLayout
@@ -50,6 +55,8 @@ class MainActivity : Activity() {
         super.onCreate(savedInstanceState)
         if (!gate()) return
         layoutIdx = prefs.getInt("layoutIdx", 0).coerceIn(0, layouts.size - 1)
+        PrepQueue.init(this)
+        Immersion.init(this)
 
         val (scroll, col) = Screens.page(this)
 
@@ -273,6 +280,10 @@ class MainActivity : Activity() {
             r.onSuccess {
                 setStatus("Guardado ✓")
                 refreshLinks()
+                if (Haptics.enabled && Haptics.prepOnSave) {
+                    PrepQueue.add(u, layouts[layoutIdx].first, title)
+                    setStatus("Guardado ✓ · preparando su vibración en segundo plano")
+                }
             }.onFailure { limitOrError(it) }
         }
     }

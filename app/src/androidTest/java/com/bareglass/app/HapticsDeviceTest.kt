@@ -39,8 +39,14 @@ class WebServer(private val assets: Context) {
         while (true) { val l = r.readLine(); if (l.isNullOrEmpty()) break; h[l.substringBefore(':').lowercase()] = l.substringAfter(':').trim() }
         val o = s.getOutputStream()
         asked.add(path)
+        // /libre/…: el mismo archivo sin exigir Referer (enlace directo normal, como uno guardado).
+        if (path.startsWith("/libre/")) { send(o, path.substring(6), h); return@use }
         if (path.startsWith("/go/")) { o.write("HTTP/1.1 302 Found\r\nLocation: $base/${path.substring(4)}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return@use }
         if (h["referer"] != "$base/pagina") { o.write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()); return@use }
+        send(o, path, h)
+    }
+
+    private fun send(o: java.io.OutputStream, path: String, h: Map<String, String>) {
         val d = assets.assets.open(path.substring(1)).use { it.readBytes() }
         val range = Regex("bytes=(\\d+)-(\\d*)").find(h["range"] ?: "")
         val a = range?.groupValues?.get(1)?.toInt() ?: 0
@@ -53,12 +59,14 @@ class WebServer(private val assets: Context) {
 }
 
 /** Intiface de mentira en el puerto de siempre, con un aparato de vaivén. */
-class FakeIntiface {
+class FakeIntiface(private val vibrator: Boolean = false) {
     private val ss = ServerSocket(12345)
     val got = CopyOnWriteArrayList<Pair<Long, String>>()
     init { Thread { while (!ss.isClosed) try { val s = ss.accept(); Thread { try { serve(s) } catch (_: Exception) { } }.start() } catch (_: Exception) { } }.start() }
     fun close() = ss.close()
     fun count(type: String, since: Long = 0) = got.count { it.first >= since && type in it.second }
+    /** Niveles de vibración enviados (0..1). */
+    fun levels(): List<Float> = got.filter { "ScalarCmd" in it.second }.mapNotNull { Regex("\"Scalar\":([0-9.]+)").find(it.second)?.groupValues?.get(1)?.toFloatOrNull() }
 
     private fun line(i: InputStream): String { val b = StringBuilder(); while (true) { val c = i.read(); if (c == 10 || c < 0) return b.toString().trim(); b.append(c.toChar()) } }
     private fun serve(s: Socket) = s.use {
@@ -76,7 +84,9 @@ class FakeIntiface {
             if (op == 8) return@use
             val m = String(d); got.add(System.currentTimeMillis() to m)
             if ("RequestServerInfo" in m) send("""[{"ServerInfo":{"Id":1,"ServerName":"x","MessageVersion":3,"MaxPingTime":0}}]""")
-            if ("RequestDeviceList" in m) send("""[{"DeviceList":{"Id":2,"Devices":[{"DeviceName":"Prueba","DeviceIndex":0,"DeviceMessages":{"LinearCmd":[{"FeatureDescriptor":"","StepCount":100,"ActuatorType":"Position"}],"StopDeviceCmd":{}}}]}}]""")
+            if ("RequestDeviceList" in m) send(if (vibrator)
+                """[{"DeviceList":{"Id":2,"Devices":[{"DeviceName":"Vibrador","DeviceIndex":0,"DeviceMessages":{"ScalarCmd":[{"FeatureDescriptor":"","StepCount":20,"ActuatorType":"Vibrate"}],"StopDeviceCmd":{}}}]}}]"""
+            else """[{"DeviceList":{"Id":2,"Devices":[{"DeviceName":"Prueba","DeviceIndex":0,"DeviceMessages":{"LinearCmd":[{"FeatureDescriptor":"","StepCount":100,"ActuatorType":"Position"}],"StopDeviceCmd":{}}}]}}]""")
         }
     }
 }
@@ -96,11 +106,19 @@ class HapticsDeviceTest {
 
     @Before fun setUp() {
         web = WebServer(inst.context)
-        ui { Haptics.init(app); Haptics.enabled = true; Haptics.options = com.bareglass.app.haptics.ScriptOptions() }
+        ui { Haptics.init(app); Haptics.enabled = true; Haptics.options = com.bareglass.app.haptics.ScriptOptions(); Haptics.intensity = 100; resetImmersion() }
         ScriptStore.clear(app)
         inst.uiAutomation.executeShellCommand("pm grant ${app.packageName} android.permission.POST_NOTIFICATIONS").close()
     }
-    @After fun tearDown() { ui { Haptics.close(); Haptics.disconnect(); Haptics.enabled = false }; web.close() }
+    @After fun tearDown() { ui { PrepQueue.init(app); PrepQueue.clear(); resetImmersion(); Haptics.intensity = 100; Haptics.close(); Haptics.disconnect(); Haptics.enabled = false }; web.close() }
+
+    private fun resetImmersion() {
+        Immersion.init(app)
+        Immersion.remote = false; Immersion.volumeKeys = false; Immersion.headGestures = false; Immersion.voice = false
+        Immersion.audioMix = 0; Immersion.room = false; Immersion.spatial = false
+    }
+
+    private fun field(o: Any, name: String): Any? = o.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(o)
 
     /** El objeto del clip sube y baja a 1,25 Hz: un giro cada 400 ms. */
     private fun checkRhythm(s: List<Action>, seconds: Int, tolerance: Int = 60) {
@@ -204,5 +222,79 @@ class HapticsDeviceTest {
         inst.uiAutomation.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_HOME)
         Thread.sleep(1500)
         ui { assertFalse(HapticService.playing); a.finish() }
+    }
+
+    @Test fun mandoBluetoothYBotonesDeVolumen() {
+        ui { Immersion.remote = true; Immersion.volumeKeys = true }
+        val a = open()
+        val player = field(a, "player") as androidx.media3.exoplayer.ExoPlayer
+        until("reproduciendo", 30) { player.isPlaying }
+        Thread.sleep(1000)
+        var pw = true
+        inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        ui { pw = player.playWhenReady }; assertFalse("Play/Pausa del mando pausa", pw)
+        inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_SPACE)
+        ui { pw = player.playWhenReady }; assertTrue("espacio reanuda", pw)
+        inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_DPAD_UP)
+        ui { assertEquals("↑ sube la intensidad", 110, Haptics.intensity) }
+        inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_VOLUME_DOWN)
+        inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_VOLUME_DOWN)
+        ui { assertEquals("volumen − baja la intensidad", 90, Haptics.intensity) }
+        var p0 = 0L; ui { p0 = player.currentPosition }
+        inst.sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        var p1 = 0L; ui { p1 = player.currentPosition }
+        assertTrue("→ avanza 10 s ($p0 → $p1)", p1 - p0 >= 8000)
+        ui { a.finish() }
+    }
+
+    @Test fun vibracionConElSonidoAunqueNoHayaScript() {
+        ui { Immersion.audioMix = 100 }
+        val dev = FakeIntiface(vibrator = true)
+        try {
+            ui { Haptics.connect() }
+            until("aparato conectado", 10) { Haptics.ready }
+            val a = open()
+            val meter = field(a, "meter") as com.bareglass.app.haptics.AudioMeter
+            val player = field(a, "player") as androidx.media3.exoplayer.ExoPlayer
+            val end = System.currentTimeMillis() + 40_000
+            // El audio de prueba es un tono constante: basta con que llegue vibración y el medidor lo esté leyendo.
+            while (dev.levels().none { it > 0.5f }) {
+                if (System.currentTimeMillis() > end) {
+                    var st = ""
+                    ui { st = "reproduciendo=${player.isPlaying} pos=${player.currentPosition} medidor=${meter.active} época=${meter.epoch} nivel=${meter.levelAt(player.currentPosition)}" }
+                    fail("No vibra con el sonido · $st · niveles=${dev.levels().takeLast(12)} · mensajes=${dev.got.takeLast(4).map { it.second.take(160) }} · registro=${AppLog.plain().takeLast(2500)}")
+                }
+                Thread.sleep(200)
+            }
+            assertTrue("el medidor lee el audio", meter.active)
+            var lv = -1; ui { lv = meter.levelAt(player.currentPosition) }
+            assertTrue("hay nivel del sonido para el momento actual: $lv", lv >= 0)
+            ui { a.finish() }
+        } finally { dev.close() }
+    }
+
+    @Test fun salaOscuraSonidoQueGiraYGestosNoRompenElVisor() {
+        ui { Immersion.room = true; Immersion.spatial = true; Immersion.headGestures = true }
+        val a = open()
+        val player = field(a, "player") as androidx.media3.exoplayer.ExoPlayer
+        until("reproduciendo", 30) { player.isPlaying }
+        Thread.sleep(4000)
+        val r = field(a, "renderer")!!
+        val prog = r.javaClass.getDeclaredField("sceneProgram").apply { isAccessible = true }.getInt(r)
+        assertTrue("el shader de la sala compila", prog != 0)
+        ui { assertTrue(player.isPlaying); assertFalse(a.isFinishing); assertTrue(r.javaClass.getDeclaredField("room").apply { isAccessible = true }.getBoolean(r)) }
+        ui { a.finish() }
+    }
+
+    @Test fun colaPreparaLaVibracionDeLosEnlacesGuardados() {
+        ui {
+            PrepQueue.init(app); PrepQueue.clear()
+            PrepQueue.add(web.base + "/libre/clip.mp4", Layout.MONO, "clip")
+            PrepQueue.add(web.base + "/libre/hls/master.m3u8", Layout.MONO, "clip hls")
+        }
+        until("cola terminada", 180) { PrepQueue.pending == 0 && !PrepQueue.busy && Haptics.job?.finished == true }
+        val log = AppLog.plain()
+        assertTrue("registro: " + log.takeLast(1500), log.contains("Vibración lista para «clip»") && log.contains("Vibración lista para «clip hls»"))
+        assertTrue("guardado", ScriptStore.count(app) >= 2)
     }
 }

@@ -41,10 +41,12 @@ class HapticActivity : Activity() {
     private lateinit var saved: TextView
     private val listener: () -> Unit = { refresh() }
     private val main = Handler(Looper.getMainLooper())
+    private var refreshImmersion: () -> Unit = {}
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Haptics.init(this)
+        PrepQueue.init(this)
         val (scroll, col) = Screens.page(this)
         val g = Ui.dp(this, 12)
         val head = LinearLayout(this)
@@ -88,8 +90,12 @@ class HapticActivity : Activity() {
             f.text = "Zona a seguir: " + Haptics.focus.label
         }
         opt.addView(f, Ui.lp(-1, -2, top = Ui.dp(this, 8)))
-        opt.addView(Ui.text(this, "En videos 3D se analiza un solo ojo, según el formato elegido. Un cambio de zona se aplica al volver a abrir el video.", 12f, Ui.MUT), Ui.lp(-1, -2, top = Ui.dp(this, 6)))
+        opt.addView(Ui.text(this, "En videos 3D se analiza un solo ojo, según el formato elegido. «Automática» busca sola la parte de la imagen con el movimiento más rítmico y la va cambiando si hace falta. Un cambio de zona se aplica al volver a abrir el video.", 12f, Ui.MUT), Ui.lp(-1, -2, top = Ui.dp(this, 6)))
         body.addView(opt, Ui.lp(-1, -2, bottom = g))
+
+        val imm = Screens.card(this)
+        refreshImmersion = ImmersionUi.build(this, imm, extras = true)
+        body.addView(imm, Ui.lp(-1, -2, bottom = g))
 
         val bg = Screens.card(this)
         bg.addView(Ui.text(this, "Segundo plano", 16f, Ui.GOLD, true))
@@ -99,7 +105,7 @@ class HapticActivity : Activity() {
         bg.addView(work, Ui.lp(-1, -2, top = Ui.dp(this, 10)))
         bar = Ui.progress(this)
         bg.addView(bar, Ui.lp(-1, -2, top = Ui.dp(this, 6)))
-        btnCancel = Ui.button(this, "Cancelar la preparación", false) { Haptics.close() }
+        btnCancel = Ui.button(this, "Cancelar la preparación", false) { PrepQueue.clear(); Haptics.close() }
         bg.addView(btnCancel, Ui.lp(-1, -2, top = Ui.dp(this, 8)))
         body.addView(bg, Ui.lp(-1, -2, bottom = g))
 
@@ -147,7 +153,13 @@ class HapticActivity : Activity() {
         super.onPause()
     }
 
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (requestCode == ImmersionUi.MIC_REQUEST) { ImmersionUi.onMicResult(this, grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED); refreshImmersion(); return }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
     private fun refresh() {
+        refreshImmersion()
         body.visibility = if (Haptics.enabled) View.VISIBLE else View.GONE
         linkText.text = Haptics.linkText
         btnLink.text = if (Haptics.link == null) "Conectar" else "Desconectar"
