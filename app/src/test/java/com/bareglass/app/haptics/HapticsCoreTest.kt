@@ -65,19 +65,20 @@ class HapticsCoreTest {
     }
 
     @Test fun lasOrdenesCreceConElScript() {
+        // El reloj de las órdenes (now) avanza como el vídeo: Sync limita cuántas se mandan por segundo.
         val s = Sync()
-        assertNull(s.at(0))
+        assertNull(s.at(0, now = 0))
         s.script(listOf(Action(500, 90), Action(1000, 10)), emptyList())
-        val c = s.at(20)!!
+        val c = s.at(20, now = 20)!!
         assertEquals(90, c.move!!.pos); assertTrue("arranque suave", c.move!!.ms >= 480)
-        assertNull(s.at(40))
+        assertNull(s.at(40, now = 40))
         s.script(listOf(Action(500, 90), Action(1000, 10), Action(1500, 80)), emptyList())
-        assertNull(s.at(60))
-        assertEquals(10, s.at(505)!!.move!!.pos); assertEquals(80, s.at(1001)!!.move!!.pos)
-        assertNull(s.at(1501))
+        assertNull(s.at(60, now = 60))
+        assertEquals(10, s.at(505, now = 505)!!.move!!.pos); assertEquals(80, s.at(1001, now = 1001)!!.move!!.pos)
+        assertNull(s.at(1501, now = 1501))
         s.script(listOf(Action(500, 90), Action(60_000, 10)), emptyList())
-        assertNull("no arrastra un movimiento por un hueco sin analizar", s.at(1520))
-        assertEquals("tras un salto se recoloca despacio", 700, s.at(59_900)!!.move!!.ms)
+        assertNull("no arrastra un movimiento por un hueco sin analizar", s.at(1520, now = 1520))
+        assertEquals("tras un salto se recoloca despacio", 700, s.at(59_900, now = 59_900)!!.move!!.ms)
     }
 
     @Test fun reconoceElVideoAunqueCambieElEnlace() {
