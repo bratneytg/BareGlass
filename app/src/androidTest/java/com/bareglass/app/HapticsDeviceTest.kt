@@ -341,8 +341,10 @@ class HapticsDeviceTest {
         val a = open(VideoKind.AR)
         val r = field(a, "renderer") as StereoRenderer
         assertEquals(0.62f, r.zoom, 0.001f)
+        // Salir enseguida, con la cámara quizá aún abriéndose: no debe quedarse encendida.
         ui { a.finish() }
-        Thread.sleep(1000)
+        val cam = (field(a, "camera\$delegate") as Lazy<*>).value as PassthroughCamera
+        until("cámara apagada tras salir deprisa", 10) { !cam.open }
         val b = open(VideoKind.VR)
         assertEquals(1.7f, (field(b, "renderer") as StereoRenderer).zoom, 0.001f)
         ui { b.finish(); ViewProfile.reset(app, VideoKind.VR) }

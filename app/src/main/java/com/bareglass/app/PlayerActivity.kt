@@ -942,7 +942,7 @@ class PlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
-        camera.stop()
+        camera.release()
         session?.release(); session = null
         spatial.release()
         if (::player.isInitialized) {
