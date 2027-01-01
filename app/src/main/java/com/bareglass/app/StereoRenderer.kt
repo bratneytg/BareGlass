@@ -100,6 +100,8 @@ uniform float uShowMenu;
 uniform vec2 uAspect;
 uniform float uPointer;
 uniform float uShift;
+uniform float uRoom;
+uniform vec2 uHalfH;
 
 vec3 video(vec2 p) {
   vec2 uv = vec2(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
@@ -117,17 +119,43 @@ void main() {
   vec3 col = vec3(0.015, 0.015, 0.03);
   {
     vec2 p = vec2(2.0);
+    float yy = 0.0;
+    bool front = false;
     if (uCurved > 0.5) {
       // pantalla cóncava: un trozo de cilindro alrededor de ti (cada punto está a la misma distancia).
       // Con zoom alto la pantalla se abre más y te envuelve (hasta rodearte por los lados).
       float th = atan(ray.x, -ray.z);
-      float yy = ray.y / max(length(ray.xz), 0.0001);
+      yy = ray.y / max(length(ray.xz), 0.0001);
       p = vec2(th / uCyl.x, yy / uCyl.y);
+      front = abs(th) < 2.9;
     } else if (ray.z < -0.0001) {
+      yy = ray.y / (-ray.z);
       p = (ray.xy / (-ray.z)) / uScr;
+      front = true;
     }
     if (abs(p.x) <= 1.0 && abs(p.y) <= 1.0) {
       col = video(vec2(p.x + uShift, p.y));
+    } else if (uRoom > 0.5) {
+      // Sala de cine a oscuras: la pantalla ilumina lo que la rodea, el suelo y se refleja en él.
+      vec3 room = vec3(0.006, 0.005, 0.008);
+      vec3 light = (video(vec2(-0.6, -0.3)) + video(vec2(0.0, 0.1)) + video(vec2(0.6, -0.3))) / 3.0;
+      float up = ray.y / max(length(ray), 0.0001);
+      room += light * 0.035 * max(0.0, 1.0 - abs(up));
+      if (front) {
+        // halo: el color del borde más cercano de la pantalla, que se apaga al alejarse
+        float dd = length(max(abs(p) - 1.0, 0.0));
+        room += video(clamp(vec2(p.x + uShift, p.y), -1.0, 1.0)) * exp(-dd * 5.0) * 0.35;
+        float fy = -uHalfH.x;                       // el suelo queda justo debajo de la pantalla
+        if (yy < fy) {
+          float far = fy - yy;
+          // el suelo brilla con la luz de la pantalla
+          room += light * 0.22 * exp(-far * 2.2) * (1.0 - smoothstep(0.9, 1.8, abs(p.x)));
+          // y la refleja como un suelo pulido: imagen de la pantalla, invertida por debajo
+          vec2 pr = vec2(p.x, (2.0 * fy - yy) / uHalfH.y);
+          if (abs(pr.x) <= 1.0 && abs(pr.y) <= 1.0) room += video(vec2(pr.x + uShift, pr.y)) * 0.20 * exp(-far * 3.0);
+        }
+      }
+      col = room;
     }
   }
   if (uShowMenu > 0.5) {
@@ -187,6 +215,10 @@ void main() {
     @Volatile var onGaze: ((Int, Float) -> Unit)? = null
 
     private val panel = GazePanel()
+    /** Sala de cine a oscuras alrededor de la pantalla (solo en VR con seguimiento de cabeza). */
+    @Volatile var room: Boolean = false
+    /** Cuánto has girado la cabeza desde el centro (radianes, positivo = derecha). Lo usa el sonido que gira. */
+    @Volatile var headYaw: Float = 0f
     /** Botón de vibración del menú VR: 0 = no se usa, 1 = apagada, 2 = encendida. */
     @Volatile var hapticState: Int = 0
     private var drawnHaptic = 0
@@ -208,6 +240,8 @@ void main() {
     private var sAspect = 0
     private var sPointer = 0
     private var sShift = 0
+    private var sRoom = 0
+    private var sHalfH = 0
     private var panelTex = 0
     private val rawM = FloatArray(16)
     private val rot = FloatArray(9)
@@ -289,6 +323,8 @@ void main() {
         sAspect = GLES20.glGetUniformLocation(sceneProgram, "uAspect")
         sPointer = GLES20.glGetUniformLocation(sceneProgram, "uPointer")
         sShift = GLES20.glGetUniformLocation(sceneProgram, "uShift")
+        sRoom = GLES20.glGetUniformLocation(sceneProgram, "uRoom")
+        sHalfH = GLES20.glGetUniformLocation(sceneProgram, "uHalfH")
 
         val pt = IntArray(1)
         GLES20.glGenTextures(1, pt, 0)
@@ -392,6 +428,16 @@ void main() {
             }
         }
 
+        run {
+            val fx = -rawM[2]; val fy = -rawM[6]
+            if (Math.hypot(fx.toDouble(), fy.toDouble()) > 0.2) {
+                var d = Math.atan2(fx.toDouble(), fy.toDouble()) - yaw0
+                while (d > Math.PI) d -= 2 * Math.PI
+                while (d < -Math.PI) d += 2 * Math.PI
+                headYaw = d.toFloat()
+            }
+        }
+
         // rot = Ry(yaw0) * G * M  (guardada por columnas para OpenGL). G: este/norte/arriba -> x/y/-z.
         val c = Math.cos(yaw0.toDouble()).toFloat()
         val s = Math.sin(yaw0.toDouble()).toFloat()
@@ -434,6 +480,9 @@ void main() {
         val thMax = (CURVE_HALF_ANGLE * z).coerceAtMost(2.4f)
         GLES20.glUniform2f(sCyl, thMax, thMax / ea * heightScale)
         GLES20.glUniform1f(sCurved, if (curved) 1f else 0f)
+        val screenH = if (curved) thMax / ea * heightScale else hh
+        GLES20.glUniform1f(sRoom, if (room) 1f else 0f)
+        GLES20.glUniform2f(sHalfH, screenH + 0.12f, screenH)
         GLES20.glUniform4f(sPan, PANEL[0], PANEL[1], PANEL[2], PANEL[3])
         GLES20.glUniform2f(sMenu, Math.cos(menuYaw.toDouble()).toFloat(), Math.sin(menuYaw.toDouble()).toFloat())
         GLES20.glUniform1f(sShowMenu, if (menuVisible) 1f else 0f)

@@ -12,7 +12,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.OpenableColumns
+import android.media.session.MediaSession
+import android.media.session.PlaybackState
 import android.view.GestureDetector
+import android.view.KeyEvent
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.Surface
@@ -31,6 +34,9 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
+import com.bareglass.app.haptics.AudioMeter
+import com.bareglass.app.haptics.Haptics
+import com.bareglass.app.haptics.MeteredRenderersFactory
 
 /** Visor: reproduce un archivo del móvil o un enlace de internet en VR (Cardboard), rojo/cian o 2D. */
 class PlayerActivity : Activity() {
@@ -72,6 +78,34 @@ class PlayerActivity : Activity() {
 
     private val prefs by lazy { getSharedPreferences("player", MODE_PRIVATE) }
     private var tracker: HeadTracker? = null
+
+    // ---- inmersión (todo opcional; apagado no cambia nada)
+    private enum class Ctl { PLAY_PAUSE, PLAY, PAUSE, FWD, BACK, STRONGER, SOFTER, RECENTER }
+    private var meter: AudioMeter? = null
+    private val gestures = HeadGestures()
+    private val angles = FloatArray(2)
+    private val gestureSink: (Long, FloatArray) -> Unit = { t, m ->
+        HeadGestures.angles(m, angles)
+        when (gestures.feed(t, angles[0], angles[1])) {
+            HeadGestures.Event.NOD_TWICE -> control(Ctl.PLAY_PAUSE, "Cabeza")
+            HeadGestures.Event.TILT_RIGHT -> control(Ctl.STRONGER, "Cabeza")
+            HeadGestures.Event.TILT_LEFT -> control(Ctl.SOFTER, "Cabeza")
+            null -> {}
+        }
+    }
+    private val voice by lazy { VoiceControl(this) { c -> control(when (c) {
+        VoiceCmd.PAUSE -> Ctl.PAUSE; VoiceCmd.PLAY -> Ctl.PLAY; VoiceCmd.STRONGER -> Ctl.STRONGER; VoiceCmd.SOFTER -> Ctl.SOFTER
+        VoiceCmd.FORWARD -> Ctl.FWD; VoiceCmd.BACK -> Ctl.BACK; VoiceCmd.RECENTER -> Ctl.RECENTER
+    }, "Voz") } }
+    private val spatial = SpatialAudio()
+    private var spatialOn = false
+    private val spatialTick = object : Runnable {
+        override fun run() { spatial.update(renderer.headYaw); handler.postDelayed(this, 33L) }
+    }
+    private var session: MediaSession? = null
+    private var resumed = false
+    private var refreshImmersion: (() -> Unit)? = null
+    private val onImmersion: () -> Unit = { applyImmersion() }
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -131,16 +165,27 @@ class PlayerActivity : Activity() {
         }
 
         source = VideoSource(uri, live && intent.getBooleanExtra("hls", false), intent.getStringExtra("referer"), name)
-        player = ExoPlayer.Builder(this)
+        Haptics.init(this); Immersion.init(this)
+        renderer.room = Immersion.room
+        val pb = ExoPlayer.Builder(this)
+        // Con la vibración activada, el sonido pasa por un medidor (sin cambiarlo) para «Vibración con el sonido».
+        if (Haptics.enabled || Immersion.audioMix > 0) AudioMeter().also { meter = it; pb.setRenderersFactory(MeteredRenderersFactory(this, it)) }
+        player = pb
             .setMediaSourceFactory(source.factory(this))
             .setAudioAttributes(AudioAttributes.DEFAULT, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
         player.setWakeMode(if (source.online) C.WAKE_MODE_NETWORK else C.WAKE_MODE_LOCAL)
         haptics = PlayerHaptics(this, player, { source }, { effectiveLayout() }) { state -> renderer.hapticState = state; glView.requestRender() }
+        haptics.meter = meter
         player.addListener(object : Player.Listener {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 renderer.playing = isPlaying
+                updateSession()
+            }
+
+            override fun onAudioSessionIdChanged(audioSessionId: Int) {
+                if (spatialOn) { spatialOn = false; updateSpatial() }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -473,6 +518,7 @@ class PlayerActivity : Activity() {
         sp.addView(heightBar, Ui.lp(-1, -2, bottom = gap))
 
         haptics.buildSettings(sp)
+        refreshImmersion = ImmersionUi.build(this, sp, extras = false) { haptics.intensityChanged() }
 
         val hint = Ui.text(
             this,
@@ -539,6 +585,7 @@ class PlayerActivity : Activity() {
         refreshTexts()
         glView.requestRender()
         showOverlay(!vr)
+        applyImmersion()
     }
 
     private fun refreshTexts() {
@@ -586,6 +633,120 @@ class PlayerActivity : Activity() {
         if (resultCode == RESULT_OK) data?.data?.let { haptics.onFile(requestCode, it) }
     }
 
+    // ------------------------------------------------------------------ inmersión
+
+    /** Enciende o apaga cada opción de inmersión según los ajustes, el modo y si la pantalla está delante. */
+    private fun applyImmersion() {
+        if (!::glView.isInitialized) return
+        val vr = renderer.viewMode == StereoRenderer.MODE_VR && renderer.headTracker != null
+        renderer.room = Immersion.room
+        val wantGestures = resumed && Immersion.headGestures && vr
+        tracker?.onSample = if (wantGestures) gestureSink else null
+        if (!wantGestures) gestures.reset()
+        updateSession()
+        if (resumed && Immersion.voice && ImmersionUi.micGranted(this)) voice.start() else voice.stop()
+        updateSpatial()
+        refreshImmersion?.invoke()
+    }
+
+    private fun updateSpatial() {
+        val want = resumed && Immersion.spatial && renderer.viewMode == StereoRenderer.MODE_VR && renderer.headTracker != null
+        if (want == spatialOn) return
+        if (want) {
+            if (!spatial.supported) { AppLog.warn("Sonido", "El sonido que gira con la cabeza necesita Android 9 o más."); return }
+            if (!spatial.attach(player.audioSessionId)) return
+            spatialOn = true
+            handler.removeCallbacks(spatialTick); handler.post(spatialTick)
+            AppLog.info("Sonido", "El sonido sale de la pantalla: al girar la cabeza se oye más por el lado donde queda.")
+        } else {
+            spatialOn = false
+            handler.removeCallbacks(spatialTick)
+            spatial.release()
+        }
+    }
+
+    /** Sesión multimedia: recibe los botones de auriculares y mandos Bluetooth aunque no vayan como teclado. */
+    private fun updateSession() {
+        if (!::player.isInitialized) return
+        if (!Immersion.remote || isFinishing) { session?.release(); session = null; return }
+        val s = session ?: MediaSession(this, "BareGlass").also { ms ->
+            ms.setCallback(object : MediaSession.Callback() {
+                override fun onPlay() = control(Ctl.PLAY, "Mando")
+                override fun onPause() = control(Ctl.PAUSE, "Mando")
+                override fun onStop() = control(Ctl.PAUSE, "Mando")
+                override fun onSkipToNext() = control(Ctl.FWD, "Mando")
+                override fun onSkipToPrevious() = control(Ctl.BACK, "Mando")
+                override fun onFastForward() = control(Ctl.FWD, "Mando")
+                override fun onRewind() = control(Ctl.BACK, "Mando")
+            })
+            session = ms
+            AppLog.info("Control", "Mando activado: Play/Pausa, ←/→ 10 s, ↑/↓ intensidad.")
+        }
+        s.setPlaybackState(PlaybackState.Builder()
+            .setActions(PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_STOP or
+                PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_FAST_FORWARD or PlaybackState.ACTION_REWIND)
+            .setState(if (player.playWhenReady) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, player.currentPosition, 1f)
+            .build())
+        if (!s.isActive) s.isActive = true
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val c = keyControl(event.keyCode) ?: return super.dispatchKeyEvent(event)
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val again = c == Ctl.STRONGER || c == Ctl.SOFTER
+            if (event.repeatCount == 0 || (again && event.repeatCount % 4 == 0)) control(c, "Mando")
+        }
+        return true
+    }
+
+    private fun keyControl(code: Int): Ctl? {
+        if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) {
+            return if (Immersion.volumeKeys) (if (code == KeyEvent.KEYCODE_VOLUME_UP) Ctl.STRONGER else Ctl.SOFTER) else null
+        }
+        if (!Immersion.remote) return null
+        return when (code) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_HEADSETHOOK, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER,
+            KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BUTTON_A -> Ctl.PLAY_PAUSE
+            KeyEvent.KEYCODE_MEDIA_PLAY -> Ctl.PLAY
+            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> Ctl.PAUSE
+            KeyEvent.KEYCODE_MEDIA_NEXT, KeyEvent.KEYCODE_MEDIA_FAST_FORWARD, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_BUTTON_R1 -> Ctl.FWD
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_MEDIA_REWIND, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_BUTTON_L1 -> Ctl.BACK
+            KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_BUTTON_Y -> Ctl.STRONGER
+            KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_BUTTON_X -> Ctl.SOFTER
+            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_BUTTON_SELECT, KeyEvent.KEYCODE_BUTTON_START -> Ctl.RECENTER
+            else -> null
+        }
+    }
+
+    /** Una orden del mando, la cabeza o la voz. Se ve un aviso grande (también con las gafas puestas). */
+    private fun control(c: Ctl, from: String) {
+        if (isFinishing || !::player.isInitialized) return
+        val msg = when (c) {
+            Ctl.PLAY_PAUSE -> { togglePlay(); if (player.playWhenReady) "▶ Sigue" else "⏸ Pausa" }
+            Ctl.PLAY -> { player.play(); "▶ Sigue" }
+            Ctl.PAUSE -> { player.pause(); "⏸ Pausa" }
+            Ctl.FWD -> { seekBy(10_000L); "⏩ +10 s" }
+            Ctl.BACK -> { seekBy(-10_000L); "⏪ −10 s" }
+            Ctl.STRONGER -> haptics.changeIntensity(10)
+            Ctl.SOFTER -> haptics.changeIntensity(-10)
+            Ctl.RECENTER -> { renderer.recenterRequested = true; "🎯 Pantalla centrada" }
+        }
+        logView.flash(msg)
+        AppLog.info("Control", "$from: $msg")
+        refreshImmersion?.invoke()
+    }
+
+    private fun seekBy(ms: Long) {
+        val d = player.duration
+        val t = (player.currentPosition + ms).coerceAtLeast(0L)
+        player.seekTo(if (d > 0) minOf(t, d - 500L) else t)
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        if (requestCode == ImmersionUi.MIC_REQUEST) { ImmersionUi.onMicResult(this, grantResults.firstOrNull() == android.content.pm.PackageManager.PERMISSION_GRANTED); return }
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    }
+
     // ------------------------------------------------------------------ ciclo de vida
 
     override fun onResume() {
@@ -599,6 +760,9 @@ class PlayerActivity : Activity() {
         }
         handler.post(ticker)
         haptics.onResume()
+        resumed = true
+        Immersion.listen(onImmersion)
+        applyImmersion()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -607,6 +771,9 @@ class PlayerActivity : Activity() {
     }
 
     override fun onPause() {
+        resumed = false
+        Immersion.unlisten(onImmersion)
+        if (::renderer.isInitialized) applyImmersion()
         handler.removeCallbacks(ticker)
         handler.removeCallbacks(autoHide)
         tracker?.stop()
@@ -620,6 +787,8 @@ class PlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
+        session?.release(); session = null
+        spatial.release()
         if (::player.isInitialized) {
             haptics.release()
             Library.setPosition(this, uriString, player.currentPosition)

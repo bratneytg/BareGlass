@@ -21,7 +21,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 enum class Focus(val label: String, val rect: FloatArray) {
     ALL("imagen completa", floatArrayOf(0f, 0f, 1f, 1f)),
     CENTER("centro", floatArrayOf(0.2f, 0.15f, 0.8f, 0.9f)),
-    BOTTOM("mitad de abajo", floatArrayOf(0.1f, 0.45f, 0.9f, 1f));
+    BOTTOM("mitad de abajo", floatArrayOf(0.1f, 0.45f, 0.9f, 1f)),
+    /** Busca sola la parte de la imagen con el movimiento más rítmico. */
+    AUTO("automática", floatArrayOf(0f, 0f, 1f, 1f));
 
     /** Zona dentro del video completo: en 3D basta con un ojo. */
     fun zone(l: Layout): RectF {
@@ -65,6 +67,14 @@ object Haptics {
     var offsetMs: Int
         get() = prefs.getInt("offset", 100)
         set(v) = prefs.edit().putInt("offset", v).apply()
+    /** Intensidad general del aparato (25..200 %): 100 % = el script tal cual. Se cambia en marcha desde el visor. */
+    var intensity: Int
+        get() = prefs.getInt("gain", 100)
+        set(v) = prefs.edit().putInt("gain", v.coerceIn(Sync.GAIN_MIN, Sync.GAIN_MAX)).apply()
+    /** Al guardar un enlace, prepararle la vibración en segundo plano. */
+    var prepOnSave: Boolean
+        get() = prefs.getBoolean("prepsave", false)
+        set(v) { prefs.edit().putBoolean("prepsave", v).apply(); changed() }
     var focus: Focus
         get() = Focus.values()[prefs.getInt("focus", 0).coerceIn(0, Focus.values().size - 1)]
         set(v) = prefs.edit().putInt("focus", v.ordinal).apply()
@@ -114,7 +124,8 @@ object Haptics {
     fun send(c: Sync.Command) {
         val l = link ?: return
         sendSeq++
-        net.post { if (link === l) { c.move?.let { l.move(it.pos, it.ms) }; c.level?.let { l.vibrate(it) } } }
+        val g = intensity
+        net.post { if (link === l) { c.move?.let { l.move(Sync.gainPos(it.pos, g), it.ms) }; c.level?.let { l.vibrate(Sync.gainLevel(it, g)) } } }
     }
 
     /**
@@ -126,7 +137,7 @@ object Haptics {
         net.removeCallbacksAndMessages(null)
         net.post {
             if (link !== l) return@post
-            hold?.move?.let { l.move(it.pos, it.ms) }
+            hold?.move?.let { l.move(Sync.gainPos(it.pos, intensity), it.ms) }
             l.vibrate(0)
             l.stop()
         }
@@ -217,6 +228,8 @@ object Haptics {
         private var stalled = false
         private var retries = 0
         private val building = AtomicBoolean(false)
+        private val auto = zoneKey.contains("#" + Focus.AUTO.name + "#")
+        private var lastRegion: AutoZone.Region? = null
 
         // Solo los toca el hilo del lector.
         private var analyzer: MotionAnalyzer? = null
@@ -341,7 +354,8 @@ object Haptics {
                 val c = log.coveredUntil(ms)
                 if (c > ms + 500) { jumpTo(c); return }
             } else if (log.coveredUntil(ms) > ms + MotionLog.JOIN_MS) { seal(); jumpTo(log.coveredUntil(ms)); return }
-            val an = analyzer ?: MotionAnalyzer(w, h).also { analyzer = it; liveStart = ms }
+            val an = analyzer ?: MotionAnalyzer(w, h, auto).also { analyzer = it; liveStart = ms; lastRegion = null }
+            if (auto) an.region?.let { g -> if (g != lastRegion) { lastRegion = g; AppLog.info(A, "Zona automática: sigo la parte de la imagen " + an.regionLabel + (if (an.regionChanges > 0) " (cambio nº ${an.regionChanges})." else ".")) } }
             an.addFrame(y, ms)
             frontierMs = ms
             val now = System.currentTimeMillis()

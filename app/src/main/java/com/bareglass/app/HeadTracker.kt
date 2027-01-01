@@ -27,6 +27,9 @@ class HeadTracker(private val ctx: Context) : SensorEventListener {
     @Volatile private var hasData = false
 
     val available: Boolean get() = sensor != null
+    /** Cada nueva orientación (en el hilo principal): la usan los gestos de cabeza. Recibe una copia. */
+    @Volatile var onSample: ((Long, FloatArray) -> Unit)? = null
+    private val sample = FloatArray(16)
     val ready: Boolean get() = hasData
 
     @Suppress("DEPRECATION")
@@ -65,6 +68,7 @@ class HeadTracker(private val ctx: Context) : SensorEventListener {
                 hasData = true
             }
         }
+        onSample?.let { cb -> synchronized(lock) { System.arraycopy(result, 0, sample, 0, 16) }; cb(ev.timestamp / 1_000_000, sample) }
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}

@@ -8,6 +8,11 @@ class Sync {
     /** Se puede cambiar en marcha: mientras ves el vídeo el script va creciendo. */
     fun script(s: List<Action>, v: List<Action>) { stroke = s; vib = v }
 
+    /** Nivel del sonido (0..100) en un momento del vídeo, o -1 si no se sabe. */
+    var audio: ((Long) -> Int)? = null
+    /** Cuánto manda el sonido en la vibración: 0 = nada, 1 = solo el sonido. */
+    var audioMix = 0f
+
     class Move(val pos: Int, val ms: Int)
     class Command(val move: Move?, val level: Int?)
 
@@ -30,7 +35,10 @@ class Sync {
     private var moveDur = 0L
     /** Órdenes dadas desde la última vez que se leyeron, para el registro. */
     var moves = 0; var levels = 0
-    val lastLevel: Int get() = level
+    val lastLevel: Int get() = level.coerceAtLeast(0)
+
+    /** Tras cambiar la intensidad: la vibración actual se vuelve a mandar con el nuevo valor. */
+    fun refreshLevel() { if (level > 0) { level = -1; levelAt = -1L } }
 
     /** Posición estimada del aparato (0..100), o -1 si todavía no se ha movido. */
     fun estimate(now: Long = nowMs()): Int {
@@ -80,6 +88,15 @@ class Sync {
     }
 
     private fun value(t: Long): Int {
+        val s = scriptValue(t)
+        val m = audioMix
+        if (m <= 0f) return s
+        val a = audio?.invoke(t) ?: -1
+        if (a < 0) return s
+        return ((1f - m) * s + m * a + 0.5f).toInt().coerceIn(0, 100)
+    }
+
+    private fun scriptValue(t: Long): Int {
         if (vib.isEmpty()) return 0
         val i = index(vib, t)
         if (i == 0) return if (vib[0].at - t > 500) 0 else vib[0].pos
@@ -94,6 +111,13 @@ class Sync {
         const val LEVEL_GAP_MS = 125L
         const val MOVE_GAP_MS = 50L
         fun nowMs() = System.nanoTime() / 1_000_000
+
+        const val GAIN_MIN = 25
+        const val GAIN_MAX = 200
+        /** Vibración con la intensidad aplicada. */
+        fun gainLevel(level: Int, pct: Int): Int = if (level <= 0) 0 else (level * pct / 100).coerceIn(1, 100)
+        /** Recorrido con la intensidad aplicada: se abre o se cierra alrededor del centro. */
+        fun gainPos(pos: Int, pct: Int): Int = (50 + (pos - 50) * pct / 100).coerceIn(0, 100)
     }
 
     /** Primer punto posterior a t. */

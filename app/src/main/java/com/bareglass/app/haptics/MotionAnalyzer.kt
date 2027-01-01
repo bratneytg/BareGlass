@@ -25,7 +25,7 @@ class Track {
  * En cada ventana busca el patrón que mejor explica el movimiento de todos los bloques
  * (primera componente principal), sea cual sea su dirección o su sitio en la imagen.
  */
-class MotionAnalyzer(private val w: Int, private val h: Int) {
+class MotionAnalyzer(private val w: Int, private val h: Int, private val auto: Boolean = false) {
     private val field = MotionField(w, h)
     private val dims = field.blocks * 2
     private var prev: ByteArray? = null
@@ -38,6 +38,10 @@ class MotionAnalyzer(private val w: Int, private val h: Int) {
     private var diffAvg = 8f
     val track = Track()
     var cuts = 0; private set
+    /** Zona automática: la elegida ahora y cuántas veces ha cambiado. */
+    var region: AutoZone.Region? = null; private set
+    var regionChanges = 0; private set
+    val regionLabel: String get() = region?.label(field.cols, field.rows) ?: "toda la imagen"
 
     private val border = (0 until field.blocks).filter {
         val c = it % field.cols; val r = it / field.cols
@@ -135,6 +139,7 @@ class MotionAnalyzer(private val w: Int, private val h: Int) {
                 a = b; b = c
             }
         }
+        if (auto) focusRhythm(x, n)
         // Arranque: el canal con más energía.
         var bestD = 0; var bestE = 0f
         for (d in 0 until dims) { var e = 0f; for (i in 0 until n) e += x[i][d] * x[i][d]; if (e > bestE) { bestE = e; bestD = d } }
@@ -166,6 +171,39 @@ class MotionAnalyzer(private val w: Int, private val h: Int) {
             pos[i] = acc
         }
         return detrend(pos, n)
+    }
+
+    /** Zona automática: apaga casi del todo los bloques fuera de la parte más rítmica de la imagen. */
+    private fun focusRhythm(x: Array<FloatArray>, n: Int) {
+        val span = (times[n - 1] - times[0]).coerceAtLeast(1L) / 1000f
+        val fps = (n - 1) / span
+        val minLag = (0.3f * fps + 0.5f).toInt().coerceAtLeast(2)
+        val maxLag = (2.0f * fps + 0.5f).toInt().coerceAtLeast(minLag + 1)
+        val blocks = field.blocks
+        val energy = FloatArray(blocks)
+        val rhythm = FloatArray(blocks)
+        val buf = FloatArray(n)
+        var maxE = 0f
+        for (b in 0 until blocks) {
+            var e = 0f
+            for (i in 0 until n) { val u = x[i][2 * b]; val v = x[i][2 * b + 1]; e += u * u + v * v }
+            energy[b] = e; if (e > maxE) maxE = e
+        }
+        if (maxE <= 1e-3f) return
+        for (b in 0 until blocks) {
+            if (energy[b] < maxE * 0.02f) continue
+            var best = 0f
+            for (k in 0..1) { for (i in 0 until n) buf[i] = x[i][2 * b + k]; best = max(best, AutoZone.rhythm(buf, n, minLag, maxLag)) }
+            rhythm[b] = best
+        }
+        val score = FloatArray(blocks) { b -> val r = rhythm[b]; if (r < 0.3f) 0f else r * r * sqrt(energy[b] / maxE) }
+        if ((score.maxOrNull() ?: 0f) <= 1e-4f) return
+        val g = AutoZone.pick(score, field.cols, field.rows, region)
+        if (g != region) { if (region != null) regionChanges++; region = g }
+        for (b in 0 until blocks) {
+            if (g.contains(b % field.cols, b / field.cols)) continue
+            for (i in 0 until n) { x[i][2 * b] *= AutoZone.OUTSIDE; x[i][2 * b + 1] *= AutoZone.OUTSIDE }
+        }
     }
 
     private fun detrend(p: FloatArray, n: Int): FloatArray {

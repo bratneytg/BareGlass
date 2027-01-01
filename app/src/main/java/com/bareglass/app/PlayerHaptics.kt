@@ -45,9 +45,15 @@ class PlayerHaptics(
     private var lastSummary = 0L
     private var lastUi = 0L
     private val listener: () -> Unit = { refresh() }
+    /** Medidor del sonido del vídeo (solo si «Vibración con el sonido» estaba activada al abrirlo). */
+    var meter: com.bareglass.app.haptics.AudioMeter? = null
+    private var audioLogged = false
 
     init {
         Haptics.init(a)
+        Immersion.init(a)
+        PrepQueue.init(a)
+        PrepQueue.viewerOpened()
         used = Haptics.enabled
         on = used
         player.addListener(object : Player.Listener {
@@ -85,14 +91,25 @@ class PlayerHaptics(
             if (released) return
             val job = Haptics.job
             val pos = player.currentPosition
-            if (on && job != null && job === seenJob) {
-                job.viewing(pos, player.playbackState == Player.STATE_BUFFERING)
+            val m = meter
+            m?.anchor(pos)
+            val scripted = on && job != null && job === seenJob
+            if (scripted) {
+                job!!.viewing(pos, player.playbackState == Player.STATE_BUFFERING)
                 if (job.version != seen) { seen = job.version; sync.script(job.stroke, job.vibration) }
-                if (player.isPlaying && Haptics.ready) {
-                    if (!HapticService.playing) { HapticService.playing = true; HapticService.start(a) }
-                    sync.at(pos + Haptics.offsetMs)?.let { Haptics.send(it) }
-                    summary(job, pos)
+            }
+            // Con «Vibración con el sonido», el sonido también manda (y basta solo él, p. ej. en directo).
+            val mix = if (on && m != null) Immersion.audioMix / 100f else 0f
+            sync.audioMix = mix
+            sync.audio = if (mix > 0f && m != null) m.reader else null
+            if ((scripted || mix > 0f) && player.isPlaying && Haptics.ready) {
+                if (!HapticService.playing) { HapticService.playing = true; HapticService.start(a) }
+                if (mix > 0f && !audioLogged) {
+                    audioLogged = true
+                    AppLog.info("Sonido", "La vibración sigue también al sonido (" + Immersion.audioLabel() + ")" + (if (m?.active == true) "." else ": esperando al audio del vídeo…"))
                 }
+                sync.at(pos + Haptics.offsetMs)?.let { Haptics.send(it) }
+                if (scripted) summary(job!!, pos)
             }
             val now = System.currentTimeMillis()
             if (now - lastUi > 1000) { lastUi = now; refresh() }
@@ -102,9 +119,10 @@ class PlayerHaptics(
 
     private fun openJob() {
         if (!on || released || player.playbackState == Player.STATE_IDLE) return
-        if (player.isCurrentMediaItemLive) { refresh(); return }
+        // Sin script (en directo o sin duración) el sonido aún puede mover el aparato: el reloj sigue en marcha.
+        if (player.isCurrentMediaItemLive) { main.removeCallbacks(tick); main.post(tick); refresh(); return }
         val d = player.duration
-        if (d <= 0) return
+        if (d <= 0) { main.removeCallbacks(tick); main.post(tick); return }
         if (seenJob?.error != null && Haptics.job === seenJob) return    // se reintenta apagando y encendiendo
         val j = Haptics.open(source(), layout(), d, follow = true)
         if (j !== seenJob) { seenJob = j; seen = -1; sync.script(emptyList(), emptyList()); sync.reset() }
@@ -170,7 +188,23 @@ class PlayerHaptics(
 
     fun onResume() { if (on) { main.removeCallbacks(tick); main.post(tick) }; refresh() }
 
+    /** Sube o baja la intensidad del aparato en marcha. Devuelve el texto a mostrar. */
+    fun changeIntensity(delta: Int): String {
+        if (!on) return "📳 La vibración está apagada"
+        val v = (Haptics.intensity + delta).coerceIn(com.bareglass.app.haptics.Sync.GAIN_MIN, com.bareglass.app.haptics.Sync.GAIN_MAX)
+        Haptics.intensity = v
+        sync.refreshLevel()
+        AppLog.info(V, "Intensidad del aparato: $v %.")
+        return "📳 Intensidad $v %"
+    }
+
+    val isOn: Boolean get() = on
+
+    /** La intensidad ha cambiado desde los ajustes: la vibración actual se reenvía con el nuevo valor. */
+    fun intensityChanged() = sync.refreshLevel()
+
     fun release() {
+        if (!released) PrepQueue.viewerClosed()
         released = true
         main.removeCallbacks(tick)
         Haptics.unlisten(listener)
