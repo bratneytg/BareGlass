@@ -77,7 +77,7 @@ class SpatialAudio {
             while (y < -PI) y += 2 * PI
             val pan = (-sin(y)).coerceIn(-1.0, 1.0)            // dónde queda la pantalla: −1 izquierda, +1 derecha
             val a = (pan + 1) * PI / 4
-            val back = 0.72 + 0.28 * max(0.0, cos(y))           // de espaldas, algo más bajo
+            val back = 0.72 + 0.28 * minOf(1.0, 1.0 + cos(y))   // de espaldas, algo más bajo (de lado, igual)
             val gl = max(cos(a) * sqrt(2.0), 0.25) * back
             val gr = max(sin(a) * sqrt(2.0), 0.25) * back
             return Pair((20 * log10(gl)).toFloat(), (20 * log10(gr)).toFloat())

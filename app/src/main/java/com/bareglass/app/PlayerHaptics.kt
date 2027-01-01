@@ -175,7 +175,7 @@ class PlayerHaptics(
         } else {
             val rate = (m + l).toFloat() / secs.coerceAtLeast(1)
             if (rate > 15f) AppLog.warn("Sincronía", "Demasiadas órdenes (${rate.toInt()}/s): el Bluetooth podría ir con retraso.")
-            AppLog.info("Sincronía", "${secs} s: $m recorridos y $l cambios de vibración enviados (${String.format(java.util.Locale.US, "%.1f", rate)}/s) · posición ~${sync.estimate().coerceAtLeast(0)} % · vibración ${sync.lastLevel} % · adelanto ${Haptics.offsetMs} ms.")
+            AppLog.info("Sincronía", "${secs} s: $m recorridos y $l cambios de vibración enviados (${String.format(java.util.Locale.US, "%.1f", rate)}/s) · posición ~${sync.estimate().coerceAtLeast(0)} % · vibración ${sync.lastLevel} %" + (if (sync.audioMix > 0f) " · sonido ${meter?.levelAt(pos) ?: -1} %" else "") + " · adelanto ${Haptics.offsetMs} ms.")
         }
     }
 

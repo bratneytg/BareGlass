@@ -254,8 +254,17 @@ class HapticsDeviceTest {
             ui { Haptics.connect() }
             until("aparato conectado", 10) { Haptics.ready }
             val a = open()
-            until("vibración que sigue al sonido", 40) { dev.levels().count { it > 0f } > 5 }
             val meter = field(a, "meter") as com.bareglass.app.haptics.AudioMeter
+            val player = field(a, "player") as androidx.media3.exoplayer.ExoPlayer
+            val end = System.currentTimeMillis() + 40_000
+            while (dev.levels().count { it > 0f } <= 5) {
+                if (System.currentTimeMillis() > end) {
+                    var st = ""
+                    ui { st = "reproduciendo=${player.isPlaying} pos=${player.currentPosition} medidor=${meter.active} época=${meter.epoch} nivel=${meter.levelAt(player.currentPosition)}" }
+                    fail("No vibra con el sonido · $st · niveles=${dev.levels().takeLast(12)} · mensajes=${dev.got.takeLast(4).map { it.second.take(160) }} · registro=${AppLog.plain().takeLast(2500)}")
+                }
+                Thread.sleep(200)
+            }
             assertTrue("el medidor lee el audio", meter.active)
             val lv = dev.levels()
             assertTrue("la vibración cambia con el sonido: ${lv.distinct().take(10)}", lv.distinct().size >= 2)
