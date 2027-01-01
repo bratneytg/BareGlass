@@ -109,8 +109,11 @@ object Haptics {
         changed()
     }
 
+    @Volatile private var sendSeq = 0L
+
     fun send(c: Sync.Command) {
         val l = link ?: return
+        sendSeq++
         net.post { if (link === l) { c.move?.let { l.move(it.pos, it.ms) }; c.level?.let { l.vibrate(it) } } }
     }
 
@@ -127,6 +130,9 @@ object Haptics {
             l.vibrate(0)
             l.stop()
         }
+        // Por si Intiface tenía órdenes en cola: se repite el paro mientras no llegue nada nuevo.
+        val seq = sendSeq
+        for (d in longArrayOf(400L, 1500L)) net.postDelayed({ if (link === l && sendSeq == seq) { l.vibrate(0); l.stop() } }, d)
         if (reason != null) AppLog.info("Aparato", "Parado: $reason" + (hold?.move?.let { " (quieto en ${it.pos} %)" } ?: "."))
     }
 

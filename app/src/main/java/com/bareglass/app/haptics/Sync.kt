@@ -16,7 +16,12 @@ class Sync {
     private var last = -1L
     var active = false; private set
 
-    fun reset() { next = -1L; level = 0; last = -1; active = false }
+    fun reset() { next = -1L; level = 0; last = -1; active = false; levelAt = -1L; moveAt = -1L }
+
+    // Por Bluetooth caben unas 10-20 órdenes por segundo. Si se mandan más, se quedan en cola
+    // en Intiface y el aparato sigue con ellas aunque el vídeo ya esté en pausa.
+    private var levelAt = -1L
+    private var moveAt = -1L
 
     // Dónde está el aparato (estimado): el último recorrido mandado y cuándo empezó.
     private var fromPos = -1
@@ -53,21 +58,23 @@ class Sync {
         val i = index(stroke, t)
         val at = if (i < stroke.size) stroke[i].at else -1L
         // Un hueco sin analizar no es un tramo lento: se espera a que haya script.
-        if (i < stroke.size && at - t <= MAX_AHEAD_MS && (at != next || jump)) {
+        val moveOk = jump || moveAt < 0 || now - moveAt >= MOVE_GAP_MS
+        if (moveOk && i < stroke.size && at - t <= MAX_AHEAD_MS && (at != next || jump)) {
             val ms = (stroke[i].at - t).toInt()
             mv = Move(stroke[i].pos, if (jump) maxOf(ms, 700) else maxOf(ms, 60))
         }
         if (mv != null || at < 0) next = at
         val q = value(t)
-        val lv = if (q != level && (kotlin.math.abs(q - level) >= 4 || q == 0)) q else null
+        val levelOk = levelAt < 0 || now - levelAt >= LEVEL_GAP_MS || (q == 0 && level != 0)
+        val lv = if (levelOk && q != level && (kotlin.math.abs(q - level) >= 5 || q == 0)) q else null
         if (lv != null) level = lv
         if (mv == null && lv == null) return null
         if (mv != null) {
             val cur = estimate(now)
             fromPos = if (cur >= 0) cur else mv.pos; toPos = mv.pos; moveStart = now; moveDur = mv.ms.toLong()
-            moves++
+            moves++; moveAt = now
         }
-        if (lv != null) levels++
+        if (lv != null) { levels++; levelAt = now }
         active = true
         return Command(mv, lv)
     }
@@ -83,6 +90,9 @@ class Sync {
 
     companion object {
         const val MAX_AHEAD_MS = 10_000L
+        /** Como mucho unas 8 órdenes de vibración y 20 de movimiento por segundo. */
+        const val LEVEL_GAP_MS = 125L
+        const val MOVE_GAP_MS = 50L
         fun nowMs() = System.nanoTime() / 1_000_000
     }
 

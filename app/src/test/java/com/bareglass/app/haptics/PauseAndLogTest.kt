@@ -33,6 +33,16 @@ class PauseAndLogTest {
         assertTrue("recorridos contados: ${s.moves}", s.moves in 3..6)
     }
 
+    @Test fun noSatureElBluetooth() {
+        // Vibración que sube y baja entera cada segundo: sin límite saldrían decenas de órdenes por segundo.
+        val vib = (0..40).map { Action(it * 250L, if (it % 2 == 0) 0 else 100) }
+        val s = Sync()
+        s.script(emptyList(), vib)
+        var t = 0L; var n = 0
+        while (t < 10_000) { if (s.at(t, now = t)?.level != null) n++; t += 15 }
+        assertTrue("órdenes de vibración en 10 s: $n", n in 40..85)        // unas 8 por segundo como mucho
+    }
+
     @Test fun registroLegibleYSinRepetirConsejos() {
         AppLog.clear()
         AppLog.ok("Aparato", "Aparato listo")

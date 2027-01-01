@@ -554,7 +554,8 @@ class PlayerActivity : Activity() {
     }
 
     private fun togglePlay() {
-        if (player.isPlaying) player.pause() else player.play()
+        // playWhenReady y no isPlaying: mientras carga, isPlaying es false y un toque debe pausar, no «reanudar».
+        if (player.playWhenReady) player.pause() else player.play()
     }
 
     private fun showOverlay(show: Boolean) {

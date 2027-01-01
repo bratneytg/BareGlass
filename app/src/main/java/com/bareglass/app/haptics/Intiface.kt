@@ -136,7 +136,11 @@ class Intiface(
             d.vibrate.joinToString(",") { "{\"Index\":$it,\"Scalar\":${num(level)},\"ActuatorType\":\"Vibrate\"}" } + "]")
     }
 
-    fun stop() = send("StopAllDevices")
+    /** Paro general y, por si algún aparato no lo atiende, paro de cada uno. */
+    fun stop() {
+        send("StopAllDevices")
+        for (d in devices.values) send("StopDeviceCmd", "\"DeviceIndex\":${d.index}")
+    }
 
     fun close() {
         closed = true
