@@ -41,7 +41,7 @@ class MotionAnalyzer(private val w: Int, private val h: Int, private val auto: B
     /** Zona automática: la elegida ahora y cuántas veces ha cambiado. */
     var region: AutoZone.Region? = null; private set
     var regionChanges = 0; private set
-    val regionLabel: String get() = region?.label(field.cols, field.rows) ?: "toda la imagen"
+    val regionLabel: String get() = region?.label(this.field.cols, this.field.rows) ?: "toda la imagen"
 
     private val border = (0 until field.blocks).filter {
         val c = it % field.cols; val r = it / field.cols
