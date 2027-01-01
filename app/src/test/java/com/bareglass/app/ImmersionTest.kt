@@ -93,4 +93,16 @@ class ImmersionTest {
         val (lb, rb) = SpatialAudio.gainsDb(PI.toFloat())
         assertEquals(lb, rb, 0.5f); assertTrue(lb < -2f)
     }
+
+    @Test fun camaraDerechaConElMovilApaisado() {
+        // Con la pantalla girada 90°, «arriba» en la vista es el lado derecho (+u) de la textura, que llega en vertical.
+        val r = StereoRenderer.camRotation(90)
+        assertEquals(1f, r[0] * 0f + r[1] * 1f, 0f); assertEquals(0f, r[2] * 0f + r[3] * 1f, 0f)
+        // «derecha» en la vista es −v.
+        assertEquals(0f, r[0] * 1f + r[1] * 0f, 0f); assertEquals(-1f, r[2] * 1f + r[3] * 0f, 0f)
+        // El otro apaisado es exactamente el giro opuesto, y 450° = 90°.
+        val o = StereoRenderer.camRotation(270)
+        for (k in 0..3) assertEquals(-r[k], o[k], 0f)
+        assertTrue(StereoRenderer.camRotation(450).contentEquals(r))
+    }
 }

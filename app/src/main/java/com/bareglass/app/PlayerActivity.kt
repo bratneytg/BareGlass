@@ -89,6 +89,13 @@ class PlayerActivity : Activity() {
     private var camAsked = false
     private lateinit var arBox: LinearLayout
     private val bars = HashMap<String, SeekBar>()
+    private lateinit var btnKey: Button
+    private lateinit var btnFlip: Button
+
+    private fun refreshArButtons() {
+        if (::btnKey.isInitialized) btnKey.text = "Quitar el fondo del vídeo: " + keyNames[renderer.keyMode.coerceIn(0, keyNames.size - 1)]
+        if (::btnFlip.isInitialized) btnFlip.text = "Girar la cámara 180°: " + (if (renderer.camFlip) "sí" else "no")
+    }
     private var camSensor = -1
 
     // ---- inmersión (todo opcional; apagado no cambia nada)
@@ -132,10 +139,7 @@ class PlayerActivity : Activity() {
             renderer.posMs = p
             renderer.durMs = if (d > 0) d else 0L
             // Girar el móvil 180° (de un apaisado al otro) no reinicia la pantalla: la cámara se endereza aquí.
-            if (camSensor >= 0) {
-                val rot = when (windowManager.defaultDisplay.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
-                renderer.camFlip = ((camSensor - rot + 360) % 360) == 180
-            }
+            if (camSensor >= 0) renderer.displayRotation = displayDegrees()
             handler.postDelayed(this, 300)
         }
     }
@@ -541,10 +545,27 @@ class PlayerActivity : Activity() {
         arBox = LinearLayout(this)
         arBox.orientation = LinearLayout.VERTICAL
         arBox.addView(Ui.text(this, "🪟 Passthrough AR", 14f, Ui.GOLD, true), Ui.lp(-1, -2, top = gap, bottom = Ui.dp(this, 4)))
+        // Fondo del vídeo (croma verde o gris) → tu habitación. Se hace en la GPU en cada fotograma, sin preparar nada.
+        btnKey = Ui.button(this, "", false) {
+            renderer.keyMode = (renderer.keyMode + 1) % keyNames.size
+            prefs.edit().putInt("keymode", renderer.keyMode).apply()
+            refreshArButtons()
+        }
+        arBox.addView(btnKey, Ui.lp(-1, -2, bottom = gap))
+        arSlider("keytol", "Cuánto fondo se quita", 5, 60, { renderer.keyTol }, { renderer.keyTol = it }, "")
+        arSlider("keysoft", "Suavidad del borde", 1, 30, { renderer.keySoft }, { renderer.keySoft = it }, "")
+        arSlider("keyspill", "Quitar el reflejo verde de la piel", 0, 100, { renderer.keySpill }, { renderer.keySpill = it }, "%")
         arSlider("opacity", "Opacidad de la pantalla", 20, 100, { renderer.screenOpacity }, { renderer.screenOpacity = it }, "%")
         arSlider("world", "Tamaño de la habitación (100 % = escala real)", 60, 160, { renderer.worldScale }, { renderer.worldScale = it }, "%")
         arSlider("gain", "Brillo de la cámara", 50, 160, { renderer.camGain }, { renderer.camGain = it }, "%")
-        arBox.addView(Ui.text(this, "Si tu habitación se ve más grande o más pequeña de lo que es, ajusta el tamaño hasta que tu mano parezca de su tamaño real.", 12f, Ui.MUT), Ui.lp(-1, -2, bottom = gap))
+        btnFlip = Ui.button(this, "", false) {
+            renderer.camFlip = !renderer.camFlip
+            prefs.edit().putBoolean("camflip", renderer.camFlip).apply()
+            refreshArButtons()
+        }
+        arBox.addView(btnFlip, Ui.lp(-1, -2, bottom = gap))
+        refreshArButtons()
+        arBox.addView(Ui.text(this, "«Automático» mira el color de los bordes del vídeo: si es verde (o azul) lo quita como un croma; si es gris liso, quita ese gris. Si se come parte de la persona, baja «Cuánto fondo se quita»; si queda fondo, súbelo. Si tu habitación se ve más grande o más pequeña de lo que es, ajusta el tamaño hasta que tu mano parezca de su tamaño real.", 12f, Ui.MUT), Ui.lp(-1, -2, bottom = gap))
         sp.addView(arBox, Ui.lp(-1, -2))
 
         sp.addView(Ui.button(this, "↺ Ajustes ideales para «${kind.label}»", false) { resetProfile() }, Ui.lp(-1, -2, top = gap, bottom = gap))
@@ -681,8 +702,18 @@ class PlayerActivity : Activity() {
         renderer.screenOpacity = prefs.getFloat("opacity", i.opacity)
         renderer.worldScale = prefs.getFloat("world", i.worldScale)
         renderer.camGain = prefs.getFloat("gain", i.camGain)
+        renderer.camFlip = prefs.getBoolean("camflip", false)
+        renderer.keyMode = prefs.getInt("keymode", 1)
+        renderer.keyTol = prefs.getFloat("keytol", 0.18f)
+        renderer.keySoft = prefs.getFloat("keysoft", 0.08f)
+        renderer.keySpill = prefs.getFloat("keyspill", 0.6f)
         layoutPref = Layout.values()[prefs.getInt("layout", 0).coerceIn(0, Layout.values().size - 1)]
     }
+
+    @Suppress("DEPRECATION")
+    private fun displayDegrees() = when (windowManager.defaultDisplay.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
+
+    private val keyNames = arrayOf("no", "automático", "verde", "gris")
 
     private fun resetProfile() {
         val keepLayout = layoutPref
@@ -696,6 +727,10 @@ class PlayerActivity : Activity() {
         bars["opacity"]?.progress = (renderer.screenOpacity * 100f).toInt() - 20
         bars["world"]?.progress = (renderer.worldScale * 100f).toInt() - 60
         bars["gain"]?.progress = (renderer.camGain * 100f).toInt() - 50
+        bars["keytol"]?.progress = (renderer.keyTol * 100f).toInt() - 5
+        bars["keysoft"]?.progress = (renderer.keySoft * 100f).toInt() - 1
+        bars["keyspill"]?.progress = (renderer.keySpill * 100f).toInt()
+        refreshArButtons()
         applyMode()
         applyLayout()
         Toast.makeText(this, "Ajustes ideales para «${kind.label}»", Toast.LENGTH_SHORT).show()
@@ -735,10 +770,9 @@ class PlayerActivity : Activity() {
         }
         if (renderer.headTracker == null) AppLog.warn("AR", "Sin giroscopio la pantalla no se queda quieta en la habitación.")
         camera.start(st, onInfo = { info ->
-            val rot = when (windowManager.defaultDisplay.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
             renderer.camTanX = info.tanX; renderer.camTanY = info.tanY
             camSensor = info.sensorOrientation
-            renderer.camFlip = ((info.sensorOrientation - rot + 360) % 360) == 180
+            renderer.displayRotation = displayDegrees()
             AppLog.ok("AR", "Cámara lista: ${info.size.width}×${info.size.height} a ${info.fps} fps, campo de visión ${Math.toDegrees(2 * Math.atan(info.tanX.toDouble())).toInt()}°" +
                 (if (info.zoom < 1f) " (gran angular ${"%.1f".format(info.zoom)}×)." else "."))
         }, onError = { msg -> runOnUiThread { AppLog.error("AR", msg); Toast.makeText(this, msg, Toast.LENGTH_LONG).show() } })
@@ -908,7 +942,7 @@ class PlayerActivity : Activity() {
     }
 
     override fun onDestroy() {
-        camera.stop()
+        camera.release()
         session?.release(); session = null
         spatial.release()
         if (::player.isInitialized) {

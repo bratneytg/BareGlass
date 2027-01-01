@@ -33,7 +33,10 @@ class PassthroughCamera(private val ctx: Context) {
     private var session: CameraCaptureSession? = null
     private var surface: Surface? = null
     @Volatile private var wanted = false
-    val open: Boolean get() = device != null
+    /** Se ha pedido abrir la cámara y aún no ha contestado: el hilo debe seguir vivo para poder cerrarla. */
+    @Volatile private var opening = false
+    @Volatile private var released = false
+    val open: Boolean get() = device != null || opening
 
     fun hasBackCamera(): Boolean = try {
         mgr.cameraIdList.any { mgr.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK }
@@ -42,7 +45,7 @@ class PassthroughCamera(private val ctx: Context) {
     /** Abre la cámara y la manda a [st]. Las respuestas llegan en un hilo aparte. */
     @SuppressLint("MissingPermission")
     fun start(st: SurfaceTexture, onInfo: (Info) -> Unit, onError: (String) -> Unit) {
-        if (wanted) return
+        if (wanted || released) return
         wanted = true
         val choice = try { pick() } catch (e: Exception) { null }
         if (choice == null) { wanted = false; onError("Este móvil no tiene cámara trasera disponible."); return }
@@ -51,16 +54,16 @@ class PassthroughCamera(private val ctx: Context) {
         st.setDefaultBufferSize(size.width, size.height)
         val s = Surface(st)
         surface = s
-        val t = HandlerThread("passthrough").also { it.start() }
-        thread = t
-        val h = Handler(t.looper)
-        bg = h
+        val h = bg ?: Handler(HandlerThread("passthrough").also { it.start(); thread = it }.looper).also { bg = it }
         val fps = bestFps(ch)
         val (tx, ty) = fov(ch, size, zoom)
         try {
+            opening = true
             mgr.openCamera(id, object : CameraDevice.StateCallback() {
                 override fun onOpened(d: CameraDevice) {
-                    if (!wanted) { d.close(); return }
+                    opening = false
+                    // Si ya no se quiere (se salió mientras se abría), se cierra aquí: nunca queda encendida.
+                    if (!wanted || surface !== s) { d.close(); if (released) quit(); return }
                     device = d
                     @Suppress("DEPRECATION")
                     d.createCaptureSession(listOf(s), object : CameraCaptureSession.StateCallback() {
@@ -84,23 +87,32 @@ class PassthroughCamera(private val ctx: Context) {
                         override fun onConfigureFailed(cs: CameraCaptureSession) { onError("La cámara no acepta la configuración.") }
                     }, h)
                 }
-                override fun onDisconnected(d: CameraDevice) { d.close(); if (device === d) device = null; if (wanted) onError("Otra app ha tomado la cámara.") }
-                override fun onError(d: CameraDevice, error: Int) { d.close(); if (device === d) device = null; onError("Error de la cámara ($error). ¿Está abierta en otra app?") }
+                override fun onDisconnected(d: CameraDevice) { opening = false; d.close(); if (device === d) device = null; if (wanted) onError("Otra app ha tomado la cámara."); if (released) quit() }
+                override fun onError(d: CameraDevice, error: Int) { opening = false; d.close(); if (device === d) device = null; if (wanted) onError("Error de la cámara ($error). ¿Está abierta en otra app?"); if (released) quit() }
             }, h)
         } catch (e: SecurityException) {
-            wanted = false; onError("Falta el permiso de la cámara.")
+            opening = false; wanted = false; onError("Falta el permiso de la cámara.")
         } catch (e: Exception) {
-            wanted = false; onError("No se puede abrir la cámara: " + (e.message ?: e.javaClass.simpleName))
+            opening = false; wanted = false; onError("No se puede abrir la cámara: " + (e.message ?: e.javaClass.simpleName))
         }
     }
 
+    /** Apaga la cámara. El hilo sigue para poder volver a abrirla (o cerrar una apertura a medias). */
     fun stop() {
         wanted = false
         runCatching { session?.close() }; session = null
         runCatching { device?.close() }; device = null
         runCatching { surface?.release() }; surface = null
-        thread?.quitSafely(); thread = null; bg = null
     }
+
+    /** Al cerrar el visor: apaga y termina el hilo (si hay una apertura a medias, cuando conteste). */
+    fun release() {
+        stop()
+        released = true
+        if (!opening) quit()
+    }
+
+    private fun quit() { thread?.quitSafely(); thread = null; bg = null }
 
     /** La cámara trasera con más campo de visión (contando el zoom < 1× que activa el ultra gran angular). */
     private fun pick(): Triple<String, CameraCharacteristics, Float>? {
